@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.hanbeenmoon.hapju</string>
+<key>CFBundleName</key><string>Hapju</string>
+<key>CFBundleExecutable</key><string>Hapju</string>
+<key>CFBundleIconFile</key><string>Hapju</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
+<key>LSMinimumSystemVersion</key><string>14.4</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Hapju listens for a few seconds to measure how far apart the two speakers play. Nothing is stored. 두 스피커의 시간차를 재는 몇 초 동안만 듣고, 저장하지 않습니다.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Hapju takes the sound sent to its output and plays it on both speakers. Nothing is stored. Hapju 출력으로 나가는 소리를 두 스피커로 내보냅니다. 저장하지 않습니다.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Connects and disconnects your speaker from the menu. 메뉴에서 스피커를 연결하고 끊는 데 씁니다.</string>
+</dict></plist>

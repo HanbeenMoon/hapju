@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.hanbeenmoon.hapju.driver</string>
+<key>CFBundleName</key><string>Hapju</string>
+<key>CFBundleExecutable</key><string>Hapju</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFPlugInFactories</key><dict><key>6E9C2A4B-5D37-4E0A-9B7C-1F3A8D5E7C21</key><string>Hapju_Create</string></dict>
+<key>CFPlugInTypes</key><dict><key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key><array><string>6E9C2A4B-5D37-4E0A-9B7C-1F3A8D5E7C21</string></array></dict>
+</dict></plist>

@@ -1,0 +1,82 @@
+import AVFoundation
+import CoreAudio
+import Foundation
+
+/// Signal generation and analysis for the microphone measurements. Recordings live in memory only.
+enum Measure {
+    static let fft = FFT(16), lock = NSLock()
+    /// band-limited pseudo-noise: 10.5–15.5 kHz at a very low level, so tracking is practically inaudible under music
+    static func noise(_ n: Int, _ fs: Double, rms: Double, seed: UInt64) -> [Float] {
+        var x = seed, z = [[Double]](repeating: [0, 0], count: 8)
+        func coef(_ hp: Bool, _ f: Double) -> [Double] { let w = 2 * Double.pi * min(f, fs * 0.45) / fs, c = cos(w), a = sin(w) / 1.6, d = 1 + a; let b = hp ? [(1 + c) / 2, -(1 + c), (1 + c) / 2] : [(1 - c) / 2, 1 - c, (1 - c) / 2]; return b.map { $0 / d } + [-2 * c / d, (1 - a) / d] }
+        let q = (0..<4).map { _ in coef(true, 10500) } + (0..<4).map { _ in coef(false, 15500) }
+        var o = [Double](repeating: 0, count: n)
+        for i in 0..<n { x ^= x << 13; x ^= x >> 7; x ^= x << 17; var v = Double(Int64(bitPattern: x)) / 9.3e18
+            for k in 0..<8 { let b = q[k], y = b[0] * v + z[k][0]; z[k][0] = b[1] * v - b[3] * y + z[k][1]; z[k][1] = b[2] * v - b[4] * y; v = y }; o[i] = v }
+        let g = rms / sqrt(o.reduce(0) { $0 + $1 * $1 } / Double(n)), F = 0.25 * fs
+        return o.enumerated().map { Float($1 * g * min(1, min(Double($0) / F, Double(n - $0) / F))) }
+    }
+    static func resample(_ x: [Float], _ from: Double, _ to: Double) -> [Float] {
+        if from == to || x.isEmpty { return x }; let r = from / to, n = Int(Double(x.count) / r), W = 16, c = min(1, to / from)
+        return (0..<n).map { i in let t = Double(i) * r, b = Int(t); var s = 0.0
+            for k in max(0, b - W + 1)...max(max(0, b - W + 1), min(x.count - 1, b + W)) { let d = t - Double(k), a = Double.pi * d * c; let w = 0.5 + 0.5 * cos(.pi * d / Double(W + 1)); s += Double(x[k]) * (abs(a) < 1e-9 ? 1 : sin(a) / a) * w * c }; return Float(s) }
+    }
+    /// arrival time (ms) and confidence. Chunks are short and summed as energy, so clock skew cannot smear the peak.
+    static func arrival(_ r: [Float], _ ref: [Float], _ fs: Double, around: Double? = nil) -> (ms: Double, z: Double) {
+        let L = Int(0.4 * fs), n = fft.n, maxLag = min(n - L, Int(0.7 * fs)); var acc = [Double](repeating: 0, count: maxLag), c = 0
+        lock.lock(); defer { lock.unlock() }
+        while (c + 1) * L <= ref.count {
+            var ar = [Double](repeating: 0, count: n), ai = ar, br = ar, bi = ar
+            for i in 0..<L { ar[i] = Double(ref[c * L + i]) }; for i in 0..<min(n, L + maxLag) where c * L + i < r.count { br[i] = Double(r[c * L + i]) }
+            fft.run(&ar, &ai); fft.run(&br, &bi)
+            for i in 0..<n { let f = Double(i) * fs / Double(n); guard i <= n / 2, f > 10000, f < 16000 else { br[i] = 0; bi[i] = 0; continue }
+                let w = 1 / (hypot(br[i], bi[i]) * hypot(ar[i], ai[i]) + 1e-12), x = br[i] * ar[i] + bi[i] * ai[i], y = bi[i] * ar[i] - br[i] * ai[i]; br[i] = x * w; bi[i] = y * w }
+            fft.run(&br, &bi, inverse: true); for i in 0..<maxLag { acc[i] += br[i] * br[i] + bi[i] * bi[i] }; c += 1 }
+        let win = around.map { max(0, Int(($0 - 4) / 1000 * fs))..<max(0, min(maxLag, Int(($0 + 4) / 1000 * fs))) } ?? 0..<maxLag
+        guard c > 0, !win.isEmpty else { return (0, 0) }
+        let p = win.max { acc[$0] < acc[$1] }!, mean = acc.reduce(0, +) / Double(maxLag), sd = sqrt(acc.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(maxLag))
+        return (Double(p) / fs * 1000, (acc[p] - mean) / (sd + 1e-30))
+    }
+    static func sweep(_ fs: Double, seconds T: Double, amp: Double) -> [Float] {
+        let N = Int(T * fs), f0 = 40.0, L = log(18000 / f0)
+        return (0..<N).map { i in let t = Double(i) / fs, w = min(1, min(Double(i) / (0.05 * fs), Double(N - i) / (0.01 * fs))); return Float(amp * w * sin(2 * .pi * f0 * T / L * (exp(t / T * L) - 1))) }
+    }
+    /// impulse response → arrival (ms), 1/3-octave response (dB) on Design.roomF, signal-to-noise (dB)
+    static func response(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> (ms: Double, dB: [Double], snr: Double) {
+        let f = FFT(18), n = f.n; var xr = [Double](repeating: 0, count: n), xi = xr, sr = xr, si = xr
+        for (i, v) in rec.prefix(n).enumerated() { xr[i] = Double(v) }; for (i, v) in sig.enumerated() { sr[i] = Double(v) }
+        f.run(&xr, &xi); f.run(&sr, &si); let top = (0..<n / 2).reduce(0.0) { max($0, sr[$1] * sr[$1] + si[$1] * si[$1]) }
+        for i in 0..<n { let hz = Double(min(i, n - i)) * fs / Double(n), d = sr[i] * sr[i] + si[i] * si[i] + 1e-6 * top, w = hz > 35 && hz < 18500 ? 1 / d : 0
+            let a = (xr[i] * sr[i] + xi[i] * si[i]) * w, b = (xi[i] * sr[i] - xr[i] * si[i]) * w; xr[i] = a; xi[i] = b }
+        f.run(&xr, &xi, inverse: true)
+        let m = min(rec.count, n / 2), p = (0..<m).max { abs(xr[$0]) < abs(xr[$1]) } ?? 0; let sorted = (0..<m).map { abs(xr[$0]) }.sorted()
+        let g = FFT(16); var hr = [Double](repeating: 0, count: g.n), hi = hr; let pre = Int(0.03 * fs), len = Int(0.3 * fs)
+        for i in 0..<len where p - pre + i >= 0 && p - pre + i < n { hr[i] = xr[p - pre + i] * (i < len / 2 ? 1 : 0.5 + 0.5 * cos(.pi * Double(i - len / 2) / Double(len / 2))) }
+        g.run(&hr, &hi)
+        let dB = Design.roomF.map { c -> Double in let a = Int(c * pow(2, -1 / 6.0) * Double(g.n) / fs), b = max(a + 1, Int(c * pow(2, 1 / 6.0) * Double(g.n) / fs)); var s = 0.0; for i in a...min(b, g.n / 2) { s += hr[i] * hr[i] + hi[i] * hi[i] }; return 10 * log10(s / Double(b - a + 1) + 1e-20) }
+        return (Double(p) / fs * 1000, dB, 20 * log10(abs(xr[p]) / (sorted[m / 2] + 1e-20)))
+    }
+    /// correction toward a gentle house curve; cuts freely, boosts little, never fights a roll-off
+    static func correction(_ r: [Double], from lo: Double, to hi: Double) -> [Double] {
+        let F = Design.roomF, ref = F.indices.filter { F[$0] >= 300 && F[$0] <= 3000 }, mean = ref.map { r[$0] }.reduce(0, +) / Double(ref.count)
+        return F.indices.map { i in let f = F[i]
+            let target = f < 400 ? min(4, 4 * log2(400 / f) / 2.5) : f > 2000 ? -0.8 * log2(f / 2000) : 0
+            let e = target - (r[i] - mean); if e > 14 { return 0 } // roll-off or a null: leave it alone
+            let edge = min(1, max(0, 1.5 * log2(f / lo))) * min(1, max(0, 1.5 * log2(hi / f)))
+            return max(-9, min(4, e)) * edge * 0.85 }
+    }
+}
+
+/// records one input device while a signal plays
+final class Recorder {
+    private var rec: UnsafeMutablePointer<HJRec>, id: AudioDeviceIOProcID?, dev: Dev; let fs: Double
+    init?(_ d: Dev, seconds: Double) {
+        fs = rate(d); guard fs > 8000 else { return nil }; dev = d; rec = hjrec_new(Int32(fs * seconds))
+        guard AudioDeviceCreateIOProcID(d, hjrec_ioproc, UnsafeMutableRawPointer(rec), &id) == 0, AudioDeviceStart(d, id) == 0 else { if let id { AudioDeviceDestroyIOProcID(d, id) }; hjrec_free(rec); id = nil; return nil }
+    }
+    var position: Int { Int(hjrec_pos(rec)) }
+    func stop() -> [Float] {
+        guard let i = id else { return [] }; AudioDeviceStop(dev, i); AudioDeviceDestroyIOProcID(dev, i); id = nil
+        let r = Array(UnsafeBufferPointer(start: rec.pointee.buf, count: position)); hjrec_free(rec); return r
+    }
+}
