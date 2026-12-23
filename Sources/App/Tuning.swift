@@ -1,0 +1,41 @@
+import Foundation
+
+/// Balances the pair for the listener from a measurement made with the Mac's own microphone.
+///
+/// That microphone sits next to the built-in speakers, so direct levels say little about what the listener hears.
+/// The reverberant tail does: it is nearly the same everywhere in a room and follows the total power a speaker puts out.
+/// So the tails give the power ratio of the two speakers, and the distances on the desk map give the direct sound.
+enum Tuning {
+    static let F = Design.roomF
+    static func mean(_ dB: [Double], _ lo: Double, _ hi: Double) -> Double { let i = F.indices.filter { F[$0] >= lo && F[$0] <= hi }; return i.reduce(0.0) { $0 + dB[$1] } / Double(max(1, i.count)) }
+    /// energy between two moments after the arrival, 500 Hz – 4 kHz, with the background before the arrival removed
+    static func energy(_ x: [Double], _ p: Int, from a: Double, to b: Double, _ fs: Double) -> Double {
+        let g = FFT(15), lo = Int(500 * Double(g.n) / fs), hi = Int(4000 * Double(g.n) / fs)
+        func power(_ s: Int, _ len: Int) -> Double {
+            var re = [Double](repeating: 0, count: g.n), im = re; let e = max(1, Int(0.001 * fs))
+            for i in 0..<min(len, g.n) where s + i >= 0 && s + i < x.count { let edge: Double = Double(min(i, len - 1 - i)) / Double(e); re[i] = x[s + i] * min(1, edge) }
+            g.run(&re, &im); var t = 0.0; for i in lo...hi { let q: Double = re[i] * re[i] + im[i] * im[i]; t += q / Double(i) }; return t
+        }
+        let len = Int((b - a) * fs), quiet = Int(0.06 * fs), q0 = p - Int(0.2 * fs); let noise: Double = q0 >= 0 ? power(q0, quiet) * Double(len) / Double(quiet) : 0
+        let e = power(p + Int(a * fs), len); return max(e - noise, e * 0.02)
+    }
+    /// what reaches the listener: the built-in speakers' mid level and the external speaker's response, both in dB for the same input
+    static func atListener(a: [Double], _ pa: Int, b: [Double], _ pb: Int, bResponse: [Double], fs: Double, micToExt: Double, earToMac: Double, earToExt: Double) -> (midA: Double, earB: [Double]) {
+        let tailA = energy(a, pa, from: 0.04, to: 0.16, fs), tailB = energy(b, pb, from: 0.04, to: 0.16, fs), ratio: Double = tailA / tailB
+        let direct = energy(b, pb, from: -0.002, to: 0.006, fs), room = energy(b, pb, from: 0.006, to: 0.3, fs)
+        let nearB: Double = direct * pow(micToExt / earToExt, 2) + room, nearA: Double = ratio * (direct * pow(micToExt / earToMac, 2) + room), drop: Double = 10 * log10(nearB / (direct + room))
+        let mid = mean(bResponse, 500, 4000); return (mid + drop + 10 * log10(nearA / nearB), bResponse.map { $0 + drop })
+    }
+    /// the level (dB) and correction curve that put the external speaker where it belongs next to the MacBook
+    static func design(midA: Double, earB: [Double], woofer: Bool) -> (trim: Double, curve: [Double]) {
+        let own = mean(earB, 100, 250), low = F.indices.first { F[$0] >= 45 && earB[$0] > own - 8 }.map { F[$0] } ?? 90 // where this speaker's bass really begins
+        func want(_ f: Double) -> Double { // relative to the MacBook's voice range
+            func ramp(_ a: Double, _ b: Double) -> Double { max(0, min(1, log(f / a) / log(b / a))) }
+            return woofer ? 9 - 7 * ramp(130, 400) - 7 * ramp(400, 1500) - 3 * ramp(4000, 12000) : 3 - 3 * ramp(120, 350) - 3 * ramp(4000, 12000)
+        }
+        let need = F.indices.map { want(F[$0]) - (earB[$0] - midA) }, trim = woofer ? mean(need, 90, 220) : mean(need, 400, 3000)
+        return (max(-25, min(20, trim)), F.indices.map { i in let f = F[i], c = max(-14, min(5, need[i] - trim)); return f < low ? min(0, c) - min(12, 10 * log2(low / f)) : c })
+    }
+    /// stands in until the speaker has been measured: flat, with a small speaker's bass limit
+    static let typical: [Double] = F.map { $0 < 85 ? -18 * log2(85 / $0) : 0 }
+}

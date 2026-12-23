@@ -16,8 +16,9 @@ macOS can already send sound to two outputs at once, but a Bluetooth speaker pla
 - **Adds one entry to the Sound menu**, such as "MacBook + Speaker", with working volume keys. It appears when the speaker connects and disappears when it leaves.
 - **Runs only when needed.** A small event-driven helper opens the app when your speaker connects. The app quits when the speaker disconnects.
 - **Shapes the sound** in a native Mac window: draggable equaliser over a live spectrum of each speaker, nine scenes, and a map of your desk where moving a speaker changes the actual delay.
-- **Matches volume at every step.** Bluetooth speakers do not follow the Mac's volume scale: ours moved 6 dB per step at the bottom and 2 dB at the top. *Match volume* measures every step once, in about 30 seconds, and the volume keys then move both speakers equally.
-- **Treats each speaker on its own.** Separate level and equaliser for the Mac and the external speaker, and a one-click *As a woofer* setting that hands the external one the bass.
+- **Matches volume at every step.** Bluetooth speakers do not follow the Mac's volume scale: ours moved 6 dB per step at the bottom and 2 dB at the top. Hapju measures every step once, and the volume keys then move both speakers equally.
+- **Treats each speaker on its own.** Separate level and equaliser for the Mac and the external speaker.
+- **Balances itself.** *Tune automatically* works out how loud each speaker is where you sit, using only the Mac's microphone, and sets the external speaker's level and tone. *As a woofer* gives it the bass and leaves voices to the Mac.
 - **Finds your taste.** Six quick A/B choices at matched loudness produce a personal tone curve.
 
 ## Under the hood
@@ -29,7 +30,8 @@ macOS can already send sound to two outputs at once, but a Bluetooth speaker pla
 | Tone | One 8192-tap minimum-phase FIR per speaker (EQ, seat correction, loudness and role in a single filter), partitioned convolution |
 | Low volume | ISO 226:2003 equal-loudness compensation that follows the volume |
 | Volume | Per-step loudness table for each speaker; the external one uses its nearest louder step plus a digital trim |
-| Seat correction | Log-sweep impulse responses, 1/3-octave smoothing, cuts up to 9 dB, boosts up to 4 dB |
+| Balance | The Mac's microphone sits right beside its own speakers, so direct levels mislead. The reverberant tail gives each speaker's true output; distances from the desk map give the level at the listener |
+| Seat correction | Log-sweep impulse responses, 1/3-octave smoothing; bass is never boosted below the speaker's own limit |
 | Two-way mode | 4th-order Linkwitz–Riley crossover: the external speaker becomes the subwoofer |
 | Stage | Recursive crosstalk cancellation for the built-in pair, mid/side width |
 | Space | Eight-line feedback delay network, played mostly by the speaker behind the screen |
@@ -68,7 +70,7 @@ Hapju has no network code. Microphone audio is analysed in memory for the few se
 ## Good to know
 
 - Press **⌃⌥J** to switch between both speakers and the Mac alone.
-- *Measure my seat* works best with an iPhone or external microphone at ear height. With the built-in microphone, Hapju corrects only the external speaker's bass.
+- *Tune automatically* relies on the distances in the desk map, so drag the speaker and yourself to roughly the right places first. *Measure my seat*, with an iPhone or external microphone at ear height, is more exact.
 - The test sweep is audible. Start at a moderate volume.
 - With the lid closed the built-in microphone is unavailable, so Hapju keeps using its last measurement.
 - When nothing plays, the audio engine sleeps. Apps that hold the output open while silent, such as some voice chat apps, keep it idling at close to no CPU instead.

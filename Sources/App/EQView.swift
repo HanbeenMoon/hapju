@@ -38,7 +38,7 @@ struct EQView: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 4) { tab(.both, L("둘 다", "Both"), T.ink); tab(.mac, c.macName, T.mac); tab(.ext, extName, T.ext); Spacer()
-                if target == .ext { Button(L("우퍼처럼", "As a woofer")) { withAnimation(.snappy) { c.woofer(); pick = nil } }.buttonStyle(Pill()).help(L("저음을 크게 맡기고 목소리는 맥북에 남겨요", "Hands it the bass and leaves voices to the MacBook")) }
+                if target == .ext { Button(L("우퍼처럼", "As a woofer")) { withAnimation(.snappy) { c.setWoofer(!c.s.woofer) } }.buttonStyle(Pill(on: c.s.woofer)).help(L("저음을 크게 맡기고 목소리는 맥북에 남겨요", "Hands it the bass and leaves voices to the MacBook")) }
                 Button(L("평평하게", "Flatten")) { withAnimation(.snappy) { c.s[keyPath: path] = Sound.flat; pick = nil } }.buttonStyle(Pill()) }
             GeometryReader { g in let w = g.size.width, h = g.size.height
                 ZStack {

@@ -25,8 +25,6 @@ struct Sound: Codable, Equatable {
     var bands: [Band] = Sound.flat
     var width = 1.0, stage = 0.0, space = 0.0, hall = 1.2, dialogue = 0.0, night = 0.0, warmth = 0.0, bass = 0.0, vinyl = 0.0, rain = 0.0
     var autoLevel = true, loudness = true, role = Role.blend, crossover = 180.0
-    /// lean on 80–200 Hz, where a small speaker is strong, and spare it the notes it cannot play
-    static var woofer: [Band] { [Band(type: "ls", f: 48, q: 0.7, g: -7), Band(f: 100, q: 0.8, g: 8), Band(f: 210, q: 1, g: 2.5), Band(f: 1400, g: -1), Band(f: 3800, g: -2), Band(type: "hs", f: 9500, q: 0.7, g: -3)] }
     static var flat: [Band] { [Band(type: "ls", f: 70, q: 0.7), Band(f: 180), Band(f: 500), Band(f: 1400), Band(f: 3800), Band(type: "hs", f: 9500, q: 0.7)] }
 }
 struct Scene: Identifiable { let id: String, icon: String, title: String, sub: String, sound: Sound
@@ -52,6 +50,7 @@ struct Settings: Codable {
     var lagMs = 110.0, driftPerMin = 0.0, seatOffsetMs: Double? = nil
     var macDB = 0.0, extDB = 0.0, macBands = Sound.flat, extBands = Sound.flat // the listener's own level and EQ for each speaker, kept across scenes
     var extTrimDB = 0.0, levelsMeasured = false, extLevels = VolumeMap.typical, macLevels: [[Double]] = [] // see VolumeMap
+    var woofer = false, tuneMidA = 0.0, tuneB: [Double] = [] // see Tuning
     var lastVolume = -1.0, lastExternal = -1.0
     var listener = Place(x: 0, y: -0.55), speaker = Place(x: 0, y: 0.5)
     var roomOn = true, roomA: [Double] = [], roomB: [Double] = [], roomMic = ""

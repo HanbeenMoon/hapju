@@ -41,7 +41,7 @@ final class Controller: ObservableObject {
 
     // MARK: life cycle
     func begin() {
-        trace("launch")
+        trace("launch"); retune(&s)
         onChange(sysObj, adr(kAudioHardwarePropertyDevices)) { [weak self] in self?.refresh() }
         onChange(sysObj, adr(kAudioHardwarePropertyDefaultOutputDevice)) { [weak self] in self?.refresh() }
         onChange(sysObj, adr(kAudioHardwarePropertyServiceRestarted)) { [weak self] in trace("coreaudiod restarted"); self?.duo.stop(); self?.watched = []; self?.sawSpeaker = false; DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self?.refresh() } }
@@ -74,7 +74,7 @@ final class Controller: ObservableObject {
     private func quitIfIdle() { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !self.present && !self.windowVisible { trace("no speaker, quitting"); NSApp.terminate(nil) } } }
     func select(_ both: Bool) { if both, let v = virtual { setDefaultOutput(v) } else if !both, let b = builtIn { holdDefaultUntil = .distantPast; setDefaultOutput(b) } }
     func toggle() { if present { select(!active) } else { connect() } }
-    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
+    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.tuneB = []; s.tuneMidA = 0; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
 
     // MARK: Bluetooth
     private var bt: IOBluetoothDevice? { s.speakerUID.contains(":output") ? IOBluetoothDevice(addressString: String(s.speakerUID.prefix(17))) : nil }
@@ -224,10 +224,10 @@ final class Controller: ObservableObject {
     func resync() { locked = false; nextProbe = .distantPast; weak = 0; pending = nil }
 
     // MARK: seat calibration
-    var microphones: [Speaker] { devices().filter { hasStreams($0, inScope) && transport($0) != kAudioDeviceTransportTypeVirtual }.map { Speaker(id: uid($0), name: name($0), transport: transport($0)) } }
+    var microphones: [Speaker] { devices().filter { hasStreams($0, inScope) && ![kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeBuiltIn].contains(transport($0)) }.map { Speaker(id: uid($0), name: name($0), transport: transport($0)) } }
     func calibrate(mic: Speaker) {
         guard busy.isEmpty, let e = duo.engine, let d = device(mic.id) else { note = L("먼저 두 스피커로 재생해 주세요", "Start playing on both speakers first"); return }
-        let internalMic = mic.transport == kAudioDeviceTransportTypeBuiltIn, fs = duo.fs, g = duo.generation, T = 2.4, slot = 3.0, micOffset = lagNow
+        let fs = duo.fs, g = duo.generation, T = 2.4, slot = 3.0, micOffset = lagNow
         guard let rec = Recorder(d, seconds: 2 * slot + 4) else { note = L("이 마이크를 열지 못했어요", "Could not open this microphone"); return }
         busy = L("테스트음을 듣는 중", "Listening to the test sweep")
         let sig = Measure.sweep(fs, seconds: T, amp: 0.2), n = Int((2 * slot) * fs); var a = [Float](repeating: 0, count: n), b = a
@@ -239,24 +239,27 @@ final class Controller: ObservableObject {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let x = Measure.resample(Array(r[min(p0, r.count)...]), rec.fs, fs); let ok = x.count > o + sig.count
                     let ra = ok ? Measure.response(x[0..<o], sig, fs) : (0, [], 0), rb = ok ? Measure.response(x[o...], sig, fs) : (0, [], 0)
-                    DispatchQueue.main.async { self.busy = ""; self.finish(ra, rb, internalMic: internalMic, micOffset: micOffset, mic: mic.name) } } } }
+                    DispatchQueue.main.async { self.busy = ""; self.finish(ra, rb, micOffset: micOffset, mic: mic.name) } } } }
     }
-    private func finish(_ a: (ms: Double, dB: [Double], snr: Double), _ b: (ms: Double, dB: [Double], snr: Double), internalMic: Bool, micOffset: Double, mic: String) {
+    private func finish(_ a: (ms: Double, dB: [Double], snr: Double), _ b: (ms: Double, dB: [Double], snr: Double), micOffset: Double, mic: String) {
         trace(String(format: "seat a %.1f snr %.0f, b %.1f snr %.0f", a.ms, a.snr, b.ms, b.snr))
         guard a.snr > 28, b.snr > 28 else { note = L("소리가 너무 작거나 주변이 시끄러워요. 음량을 조금 올리고 다시 해 주세요", "Too quiet or too noisy. Turn it up a little and retry"); return }
         var n = s; n.roomMic = mic; n.roomOn = true; let F = Design.roomF, mid = F.indices.filter { F[$0] >= 300 && F[$0] <= 3000 }
-        if internalMic { // too close to the built-in speakers to judge them: only the external bass is trustworthy
-            n.roomB = Measure.correction(b.dB, from: 50, to: 700); n.roomA = []; note = L("외부 스피커의 저음 울림을 잡았어요. 자리 전체는 아이폰 마이크로 재면 더 정확해요", "Tamed the external bass. Use an iPhone microphone at your seat for the full correction")
-        } else {
-            n.roomA = Measure.correction(a.dB, from: 90, to: 9000); n.roomB = Measure.correction(b.dB, from: 50, to: 9000)
-            let la = mid.map { a.dB[$0] }.reduce(0, +) / Double(mid.count), lb = mid.map { b.dB[$0] }.reduce(0, +) / Double(mid.count)
-            n.extTrimDB = max(-15, min(15, s.extTrimDB + la - (lb + trimDB))); let off = (b.ms - a.ms) - micOffset; if abs(off) < 8 { n.seatOffsetMs = off }
-            note = L("내 자리에 맞췄어요: 시간, 음량 균형, 울림", "Tuned to your seat: timing, balance and room") }
+        n.roomA = Measure.correction(a.dB, from: 90, to: 9000)
+        let la = mid.map { a.dB[$0] }.reduce(0, +) / Double(mid.count), off = (b.ms - a.ms) - micOffset; if abs(off) < 8 { n.seatOffsetMs = off }
+        n.tuneMidA = la - macLevel(lastVirtual); n.tuneB = b.dB.map { $0 - VolumeMap.level(s.extLevels, s.lastExternal) }; retune(&n)
+        note = L("내 자리에 맞췄어요: 시간, 음량 균형, 울림", "Tuned to your seat: timing, balance and room")
         s = n
     }
-    /// the external speaker carries the bass, the MacBook the voices
-    func woofer() { var n = s; n.extBands = Sound.woofer; n.extDB = 4; if n.roomA.isEmpty { n.roomOn = false }; s = n } // a correction made with the built-in microphone would cut this bass again
-    func clearSeat() { var n = s; n.roomA = []; n.roomB = []; n.seatOffsetMs = nil;  n.roomMic = ""; s = n; note = "" }
+    /// recompute the external speaker's level and curve from the last measurement
+    func retune(_ n: inout Settings) {
+        if n.tuneB.isEmpty && !n.woofer { n.roomB = []; n.extTrimDB = 0; return }
+        let d = Tuning.design(midA: n.tuneMidA, earB: n.tuneB.isEmpty ? Tuning.typical : n.tuneB, woofer: n.woofer); n.roomB = d.curve; n.extTrimDB = d.trim; n.roomOn = true
+        trace(String(format: "tune woofer %d midA %.1f trim %+.1f ", n.woofer ? 1 : 0, n.tuneMidA, d.trim) + [50, 63, 80, 100, 125, 160, 200, 400, 1000, 4000].map { f in String(format: "%.0f:%+.1f", f, Design.interp(Design.roomF, d.curve, f)) }.joined(separator: " "))
+    }
+    /// woofer: the external speaker carries the bass and the MacBook the voices
+    func setWoofer(_ on: Bool) { var n = s; n.woofer = on; retune(&n); s = n }
+    func clearSeat() { var n = s; n.roomA = []; n.tuneB = []; n.tuneMidA = 0; n.seatOffsetMs = nil; n.roomMic = ""; retune(&n); s = n; note = "" }
 }
 
 /// a short blind comparison that ends in a personal tone curve

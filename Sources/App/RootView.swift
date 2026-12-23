@@ -67,10 +67,10 @@ struct RootView: View {
             Button { seat.toggle() } label: { row("mic", L("내 자리에서 재기", "Measure my seat"), c.s.roomMic.isEmpty ? L("아이폰을 머리 자리에 두고 7초", "Hold an iPhone where your head is, 7 seconds") : L("\(c.s.roomMic)로 맞춤", "Tuned with \(c.s.roomMic)")) }.buttonStyle(.plain)
                 .popover(isPresented: $seat, arrowEdge: .leading) { VStack(alignment: .leading, spacing: 10) {
                     Text(L("어느 마이크로 잴까요?", "Which microphone?")).font(.system(size: 13, weight: .semibold))
-                    Text(L("큰 테스트음이 두 번 나요. 아이폰이나 외장 마이크를 귀 높이에 두면 두 스피커를 모두 보정하고, 맥 마이크로는 외부 스피커의 저음만 보정해요.", "You will hear two sweeps. An iPhone or external microphone at ear height corrects both speakers; the built-in one only corrects the external bass.")).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    ForEach(c.microphones) { m in Button { seat = false; c.calibrate(mic: m) } label: { Label(m.name, systemImage: m.transport == 0x626c746e ? "laptopcomputer" : "iphone") }.buttonStyle(.link) }
+                    Text(L("자동 맞춤보다 더 정확해요. 아이폰이나 외장 마이크를 귀 높이에 두세요. 큰 테스트음이 두 번 나요.", "More exact than automatic tuning. Hold an iPhone or external microphone at ear height; you will hear two sweeps.")).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(c.microphones) { m in Button { seat = false; c.calibrate(mic: m) } label: { Label(m.name, systemImage: "iphone") }.buttonStyle(.link) }
                     if !c.s.roomMic.isEmpty { Divider(); Button(L("보정 지우기", "Remove calibration")) { seat = false; c.clearSeat() }.buttonStyle(.link) } }.padding(16).frame(width: 280) }
-            Button { c.levelStart() } label: { row("speaker.wave.2", L("음량 맞추기", "Match volume"), c.s.levelsMeasured ? L("모든 음량에서 같은 크기로", "Equal at every volume step") : L("스피커마다 한 번, 30초", "Once per speaker, 30 seconds")) }.buttonStyle(.plain)
+            Button { c.autoTune() } label: { row("wand.and.stars", L("자동으로 맞추기", "Tune automatically"), c.s.tuneB.isEmpty ? L("음량과 저음 균형을 알아서, 35초", "Volume and bass balance, 35 seconds") : L("맞춰져 있어요. 옮겼으면 다시, 10초", "Tuned. Moved something? 10 seconds")) }.buttonStyle(.plain)
             Button { c.tasteStart() } label: { row("ear", L("내 취향 찾기", "Find my taste"), c.s.tasteBass == 0 && c.s.tasteTreble == 0 && c.s.tasteMid == 0 ? L("둘 중 고르기 6번이면 끝", "Six quick either-or choices") : L("내 곡선이 적용돼 있어요", "Your curve is applied")) }.buttonStyle(.plain)
         }.disabled(!c.running || !c.busy.isEmpty).opacity(c.running ? 1 : 0.45)
     }
@@ -95,15 +95,10 @@ struct TasteView: View { @ObservedObject var c: Controller
 struct LevelView: View { @ObservedObject var c: Controller
     var body: some View { let l = c.leveling ?? Leveling()
         VStack(alignment: .leading, spacing: 16) {
-            switch l.stage {
-            case .measuring:
-                Text(L("음량 칸마다 재고 있어요", "Measuring every volume step")).font(.system(size: 17, weight: .semibold)); Text(L("짧은 소리가 여러 번 나요. 25초만 조용히 기다려 주세요", "You will hear short sweeps. Please stay quiet for 25 seconds")).font(.system(size: 12.5)).foregroundStyle(T.dim); ProgressView(value: l.progress).tint(T.mac)
-            case .failed:
-                Text(L("잘 듣지 못했어요", "Could not hear it well")).font(.system(size: 17, weight: .semibold)); Text(L("주변이 조용할 때 다시 해 주세요", "Try again when it is quieter")).font(.system(size: 12.5)).foregroundStyle(T.dim); HStack { Spacer(); Button(L("닫기", "Close")) { c.levelDone(false) }.buttonStyle(Pill()) }
-            case .listening:
-                Text(L("두 소리가 같은 크기로 들리나요?", "Do both sound equally loud?")).font(.system(size: 17, weight: .semibold)); Text(L("\(c.macName), \(c.s.label) 순서로 번갈아 나요. 평소 앉는 자리에서 맞춰 주세요. 한 번만 맞추면 모든 음량에 적용돼요", "\(c.macName) first, then \(c.s.label). Adjust from where you normally sit. Once is enough for every volume")).font(.system(size: 12.5)).foregroundStyle(T.dim).fixedSize(horizontal: false, vertical: true)
-                Slider(value: $c.s.extTrimDB, in: -15...15) { Text(L("스피커 크기", "Speaker level")) } minimumValueLabel: { Text(L("\(c.s.label) 작게", "Quieter")).font(.system(size: 11)) } maximumValueLabel: { Text(L("크게", "Louder")).font(.system(size: 11)) }.labelsHidden().tint(T.ext)
-                HStack { Button(L("그만두기", "Cancel")) { c.levelDone(false) }.buttonStyle(Pill()); Spacer(); Button(L("같게 들려요", "They match")) { c.levelDone(true) }.buttonStyle(Pill(on: true)) }
+            if l.failed {
+                Text(L("잘 듣지 못했어요", "Could not hear it well")).font(.system(size: 17, weight: .semibold)); Text(L("주변이 조용할 때 다시 해 주세요", "Try again when it is quieter")).font(.system(size: 12.5)).foregroundStyle(T.dim); HStack { Spacer(); Button(L("닫기", "Close")) { c.leveling = nil }.buttonStyle(Pill()) }
+            } else {
+                Text(L("자동으로 맞추고 있어요", "Tuning automatically")).font(.system(size: 17, weight: .semibold)); Text(L("테스트음으로 두 스피커와 방을 재요. 끝날 때까지 조용히 기다려 주세요", "Test sweeps measure both speakers and the room. Please stay quiet until it is done")).font(.system(size: 12.5)).foregroundStyle(T.dim).fixedSize(horizontal: false, vertical: true); ProgressView(value: l.progress).tint(T.mac)
             } } }
 }
 struct SettingsView: View { @ObservedObject var c: Controller

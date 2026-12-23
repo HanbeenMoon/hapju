@@ -1,30 +1,33 @@
 import CoreAudio
 import Foundation
 
-/// Volume matching: play a short sweep at every volume step of each speaker, then confirm the balance by ear once.
-struct Leveling { enum Stage { case measuring, listening, failed }; var stage = Stage.measuring, progress = 0.0, before = 0.0 }
+/// Volume matching: play a short sweep at every volume step of each speaker, then two long sweeps to balance the pair at the listener.
+struct Leveling { var failed = false, progress = 0.0 }
 
 extension Controller {
-    /// How much louder the built-in speakers are at their own microphone than at the listener, relative to the external one.
-    static let nearField = 12.0
-    func levelStart() {
+    func autoTune() {
+        guard leveling == nil, busy.isEmpty, duo.running else { return }; leveling = Leveling()
+        func go() { guard leveling != nil else { return }; if probing { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { go() } } else if s.levelsMeasured { balance() } else { levelStart() } } // a timing check may be under way
+        go()
+    }
+    private func levelStart() {
         guard busy.isEmpty, !probing, let e = duo.engine, let x = ext, let b = builtIn, let v = virtual,
-              let mic = devices().first(where: { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasStreams($0, inScope) }) else { note = L("음악을 틀고 다시 눌러 주세요", "Start some music and try again"); return }
+              let mic = devices().first(where: { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasStreams($0, inScope) }) else { leveling = nil; note = L("음악을 틀고 다시 눌러 주세요", "Start some music and try again"); return }
         let fs = duo.fs, g = duo.generation, slot = 0.95, T = 0.4, lead = 0.4, keep = (volume(v), volume(x))
         let extSteps = (1...16).map { Double($0) / 16 }, macSteps = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16].map { Double($0) / 16 }, count = extSteps.count + macSteps.count
-        guard let rec = Recorder(mic, seconds: Double(count) * slot + 5) else { note = L("맥 마이크를 열지 못했어요", "Could not open the Mac's microphone"); return }
+        guard let rec = Recorder(mic, seconds: Double(count) * slot + 5) else { leveling = nil; note = L("맥 마이크를 열지 못했어요", "Could not open the Mac's microphone"); return }
         // quieter signal at louder steps, so the room hears about the same level throughout
         let table = s.extLevels
         let amps = extSteps.map { amp(VolumeMap.level(table, $0)) } + macSteps.map { amp(macLevel($0)) }
         let n = Int(Double(count) * slot * fs); var pa = [Float](repeating: 0, count: n), pb = pa
         for i in 0..<count { let sig = Measure.sweep(fs, seconds: T, amp: amps[i]), at = Int((Double(i) * slot + lead) * fs); if i < extSteps.count { pb.replaceSubrange(at..<at + sig.count, with: sig) } else { pa.replaceSubrange(at..<at + sig.count, with: sig) } }
-        measuringLevels = true; bypass = false; leveling = Leveling(before: s.extTrimDB); setVolume(x, extSteps[0]); setMute(b, false); setMute(x, false)
-        func finish(_ ok: Bool) { measuringLevels = false; setVolume(v, keep.0); setVolume(x, keep.1); followVolume(); leveling?.stage = ok ? .listening : .failed; if ok { pulse() } }
+        measuringLevels = true; bypass = false; leveling = Leveling(); setVolume(x, extSteps[0]); setMute(b, false); setMute(x, false)
+        func finish(_ ok: Bool) { measuringLevels = false; setVolume(v, keep.0); setVolume(x, keep.1); followVolume(); if ok { balance() } else { leveling?.failed = true } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             guard self.duo.alive(g), self.leveling != nil else { _ = rec.stop(); finish(false); return }
             let p0 = rec.position, t0 = DispatchTime.now(); hj_probe(e, pa, pb, Int32(n), 0, 1)
             for i in 0..<count { DispatchQueue.main.asyncAfter(deadline: t0 + Double(i) * slot + (i < extSteps.count ? 0.12 : 0)) { // the previous sweep is still in the air for a moment
-                guard self.duo.alive(g) else { return }; self.leveling?.progress = Double(i) / Double(count)
+                guard self.duo.alive(g) else { return }; self.leveling?.progress = 0.75 * Double(i) / Double(count)
                 if i < extSteps.count { setVolume(x, extSteps[i]) } else { setVolume(b, macSteps[i - extSteps.count]) } } }
             DispatchQueue.main.asyncAfter(deadline: t0 + Double(count) * slot + 0.5) { let r = rec.stop(); guard self.duo.alive(g) else { finish(false); return }
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -41,16 +44,33 @@ extension Controller {
     private func amp(_ dB: Double) -> Double { max(0.02, min(0.7, 0.2 * pow(10, (-22 - dB) / 20))) }
     private func keepLevels(_ e: [(Double, Double, Double, Double)], _ m: [(Double, Double, Double, Double)]) -> Bool {
         guard e.count >= 8, m.count >= 5, let top = m.last, top.0 == 1 else { return false }
-        var n = s; n.macLevels = VolumeMap.rising(VolumeMap.curve(m).map { [$0[0], $0[1] - top.2] }); n.extLevels = VolumeMap.rising(VolumeMap.curve(e).map { [$0[0], $0[1] - top.2 + Self.nearField] }); n.levelsMeasured = true; s = n; return true
+        var n = s; n.macLevels = VolumeMap.rising(VolumeMap.curve(m).map { [$0[0], $0[1] - top.2] }); n.extLevels = VolumeMap.rising(VolumeMap.curve(e).map { [$0[0], $0[1] - top.2 + 12] }); n.levelsMeasured = true; s = n; return true
     }
-    /// alternating bursts, MacBook then external speaker, through the levels that music will use
-    private func pulse() {
-        guard leveling?.stage == .listening, let e = duo.engine else { return }
-        if hj_probe_active(e) == 0 { let fs = duo.fs, n = Int(1.5 * fs), k = Measure.burst(fs, seconds: 0.4, rms: 0.09), t = Float(pow(10, trimDB / 20)); var a = [Float](repeating: 0, count: n), b = a
-            a.replaceSubrange(0..<k.count, with: k); let o = Int(0.65 * fs); b.replaceSubrange(o..<o + k.count, with: k.map { $0 * t }); hj_probe(e, a, b, Int32(n), 0, 1) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.pulse() }
+    /// one long sweep from each speaker, at a fixed moderate volume
+    private func balance() {
+        guard busy.isEmpty, !probing, let e = duo.engine, let x = ext, let b = builtIn, let v = virtual,
+              let mic = devices().first(where: { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasStreams($0, inScope) }), let rec = Recorder(mic, seconds: 13) else { leveling = nil; note = L("음악을 틀고 다시 눌러 주세요", "Start some music and try again"); return }
+        let fs = duo.fs, g = duo.generation, T = 3.0, slot = 4.4, keep = (volume(v), volume(x)), macAt = 0.75, target = macLevel(macAt)
+        let extAt = VolumeMap.external(s.extLevels, target).volume, sig = Measure.sweep(fs, seconds: T, amp: 0.3), n = Int(2 * slot * fs), second = Int(slot * fs)
+        var pa = [Float](repeating: 0, count: n), pb = pa; pa.replaceSubrange(0..<sig.count, with: sig); pb.replaceSubrange(second..<second + sig.count, with: sig)
+        let l = s.listener, p = s.speaker, micToExt = max(0.2, hypot(p.x, p.y)), earToMac = max(0.3, hypot(l.x, l.y)), earToExt = max(0.3, hypot(p.x - l.x, p.y - l.y))
+        let start = leveling?.progress ?? 0; measuringLevels = true; bypass = false; if leveling == nil { leveling = Leveling() }
+        setMute(b, false); setMute(x, false); setVolume(b, macAt); setVolume(x, extAt)
+        func finish(_ new: Settings?) { measuringLevels = false; setVolume(v, keep.0); setVolume(x, keep.1); if let new { s = new; leveling = nil; note = L("두 스피커의 균형을 자동으로 맞췄어요", "Balanced both speakers automatically") } else { leveling?.failed = true }; followVolume() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            guard self.duo.alive(g) else { _ = rec.stop(); finish(nil); return }
+            let p0 = rec.position; hj_probe(e, pa, pb, Int32(n), 0, 1)
+            for i in 1...8 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2 * slot / 8) { if self.measuringLevels { self.leveling?.progress = start + (1 - start) * Double(i) / 8 } } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2 * slot + 0.5) { let r = rec.stop(); guard self.duo.alive(g) else { finish(nil); return }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let y = Measure.resample(Array(r[min(p0, r.count)...]), rec.fs, fs); guard y.count > second + sig.count + Int(0.6 * fs) else { DispatchQueue.main.async { finish(nil) }; return }
+                    let ya = y[0..<second], yb = y[second...], ra = Measure.response(ya, sig, fs), rb = Measure.response(yb, sig, fs), ia = Measure.impulse(ya, sig, fs), ib = Measure.impulse(yb, sig, fs)
+                    let q = Tuning.atListener(a: ia, Int(ra.ms * fs / 1000), b: ib, Int(rb.ms * fs / 1000), bResponse: rb.dB, fs: fs, micToExt: micToExt, earToMac: earToMac, earToExt: earToExt)
+                    trace(String(format: "balance snr %.0f/%.0f arrive %.0f/%.0f ms, at mic mac %.1f ext %.1f, at ear mac %.1f ext %.1f (%.2f %.2f %.2f m)", ra.snr, rb.snr, ra.ms, rb.ms, Tuning.mean(ra.dB, 500, 4000), Tuning.mean(rb.dB, 500, 4000), q.midA, Tuning.mean(q.earB, 500, 4000), micToExt, earToMac, earToExt))
+                    trace("ext response " + [40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 630, 1000, 2000, 4000, 8000].map { f in String(format: "%.0f:%.1f", f, Design.interp(Design.roomF, rb.dB, f)) }.joined(separator: " "))
+                    DispatchQueue.main.async { guard ra.snr > 40, rb.snr > 40, self.duo.alive(g) else { finish(nil); return }
+                        var n = self.s; n.tuneMidA = q.midA - target; let at = VolumeMap.level(n.extLevels, extAt); n.tuneB = q.earB.map { $0 - at }; n.extDB = 0; n.macDB = 0; n.seatOffsetMs = nil; n.roomA = []; n.roomMic = ""; self.retune(&n); finish(n) } } } }
     }
-    func levelDone(_ keep: Bool) { if !keep, let l = leveling { s.extTrimDB = l.before }; leveling = nil; if keep { note = L("음량을 맞췄어요. 이제 음량 키를 눌러도 같이 움직여요", "Volume matched. The keys now move both equally") } }
 }
 extension Measure {
     /// band power (dB) of the first 120 ms after a known arrival, with the background taken from just before it
@@ -64,12 +84,5 @@ extension Measure {
         var out: [(dB: Double, clear: Double)] = []
         for i in s.indices { let sig: Double = s[i], noise: Double = n[i], net: Double = max(sig - noise, sig * 0.05), ratio: Double = (sig + 1e-20) / (noise + 1e-20); out.append((dB: 10 * log10(net + 1e-20), clear: 10 * log10(ratio))) }
         return out
-    }
-    /// soft mid-range noise, 250 Hz – 3 kHz: the part of music that decides how loud it feels
-    static func burst(_ fs: Double, seconds: Double, rms: Double) -> [Float] {
-        let n = Int(seconds * fs), ka: Double = 1 - exp(-2 * Double.pi * 1500 / fs), kb: Double = 1 - exp(-2 * Double.pi * 250 / fs); var x: UInt64 = 0x2545_F491_4F6C_DD1D, l1 = 0.0, l2 = 0.0, h = 0.0, o = [Double](repeating: 0, count: n)
-        for i in 0..<n { x ^= x << 13; x ^= x >> 7; x ^= x << 17; let v = Double(Int64(bitPattern: x)) / 9.3e18; l1 += (v - l1) * ka; l2 += (l1 - l2) * ka; h += (l2 - h) * kb; o[i] = l2 - h }
-        var e = 0.0; for v in o { e += v * v }; let g: Double = rms / sqrt(e / Double(n)), f: Double = 0.03 * fs
-        return (0..<n).map { i -> Float in let w: Double = min(1, min(Double(i) / f, Double(n - i) / f)); return Float(o[i] * g * w) }
     }
 }
