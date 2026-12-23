@@ -53,6 +53,8 @@ struct Settings: Codable {
     var woofer = false, tuneMidA = 0.0, tuneB: [Double] = [] // see Tuning
     var compact = true // a portable speaker with a small driver: keep the deepest notes away from it
     var probeBand = 0 // see Measure.bands
+    var audibleTiming = false // may a speaker that cannot reach 17 kHz be timed with a signal people can hear?
+    var mayReconnect = true // a mute Bluetooth speaker is reconnected once, then not again until it has been heard
     var lastVolume = -1.0, lastExternal = -1.0
     var listener = Place(x: 0, y: -0.55), speaker = Place(x: 0, y: 0.5)
     var roomOn = true, roomA: [Double] = [], roomB: [Double] = [], roomMic = ""

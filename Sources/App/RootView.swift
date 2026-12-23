@@ -109,6 +109,7 @@ struct SettingsView: View { @ObservedObject var c: Controller
         Divider()
         Toggle(L("곡마다 다른 크기를 고르게", "Even out loudness between tracks"), isOn: $c.s.sound.autoLevel); Toggle(L("작게 들을 때 저음·고음 채우기", "Restore bass and treble at low volume"), isOn: $c.s.sound.loudness)
         Toggle(L("자리 보정 사용", "Use seat correction"), isOn: $c.s.roomOn).disabled(c.s.roomB.isEmpty); Toggle(L("내 취향 곡선 사용", "Use my taste curve"), isOn: $c.s.tasteOn)
+        Toggle(L("스피커가 높은 소리를 못 내면 들리는 신호로 맞추기", "Allow an audible timing signal if needed"), isOn: $c.s.audibleTiming)
         Toggle(L("스피커가 연결되면 자동으로 켜기", "Open automatically when the speaker connects"), isOn: Binding(get: { c.s.autoStart }, set: { c.s.autoStart = $0; AutoStart.set($0) }))
         Divider()
         HStack { Text(L("이름", "Name")).frame(width: 84, alignment: .leading); TextField(c.s.speakerName, text: $c.s.alias).textFieldStyle(.roundedBorder); Button(L("바꾸기", "Change")) { c.s.speakerUID = "" } }

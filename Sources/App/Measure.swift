@@ -7,6 +7,15 @@ enum Measure {
     static let fft = FFT(16), lock = NSLock()
     /// where the timing signal lives, tried from the top: the first is above most adults' hearing, the last works on almost any speaker
     static let bands: [(lo: Double, hi: Double)] = [(17000, 19000), (15500, 18000), (10500, 15500)]
+    /// what one check heard: `silent` means the Mac came through but the other speaker did not, `deaf` that the microphone heard neither (lid closed, loud room)
+    enum Heard { case both, silent, deaf }
+    static func heard(mac: Double, ext: Double, near: Bool) -> Heard { mac <= 12 ? .deaf : ext > (near ? 6 : 12) ? .both : .silent }
+    /// the check after `misses` failed ones: which band, how loud, and how long to wait first. Stays above hearing unless the listener allowed otherwise.
+    static func retry(misses: Int, band: Int, audible: Bool, _ h: Heard) -> (band: Int, wait: Double) {
+        let lower = audible && h == .silent && misses % 2 == 0 && band < bands.count - 1
+        let tries: Int = audible && h == .silent ? 2 * bands.count : 2
+        return (audible ? (lower ? band + 1 : band) : 0, misses < tries ? 4 : 300)
+    }
     /// pseudo-noise with steep edges, built in the frequency domain so nothing leaks down into the audible range
     static func noise(_ n: Int, _ fs: Double, rms: Double, seed: UInt64, band: Int = 2) -> [Float] {
         var bits = 10; while 1 << bits < n { bits += 1 }

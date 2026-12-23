@@ -45,14 +45,16 @@ struct SyncView: View {
                 Text(value).font(.system(size: 26, weight: .semibold).monospacedDigit()).foregroundStyle(c.locked ? T.ink : T.faint).contentTransition(.numericText())
                 Text(c.locked && !c.history.isEmpty ? L("ms 어긋남", "ms apart") : "").font(.system(size: 12)).foregroundStyle(T.dim)
                 Spacer()
-                Button(L("지금 확인", "Check now")) { c.verify() }.buttonStyle(Pill()).disabled(!c.locked).opacity(c.locked ? 1 : 0.4)
+                Button(c.trouble == nil ? L("지금 확인", "Check now") : L("다시 맞추기", "Try again")) { if c.trouble == nil { c.verify() } else { c.resync() } }.buttonStyle(Pill()).disabled(!c.locked && c.trouble == nil).opacity(c.locked || c.trouble != nil ? 1 : 0.4)
             }
             Text(why).font(.system(size: 11.5)).foregroundStyle(T.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             if c.drift.count > 2 { Canvas { x, s in chart(x, s) }.frame(height: 34).accessibilityLabel(L("외부 스피커 지연 변화", "External speaker delay over time")) }
         }
     }
-    var value: String { !c.running ? L("대기 중", "Idle") : !c.locked ? L("맞추는 중", "Aligning") : c.history.last.map { String(format: "%.2f", abs($0.err)) } ?? L("맞춤", "Aligned") }
+    var value: String { !c.running ? L("대기 중", "Idle") : c.trouble != nil ? L("확인 못 함", "Not checked") : !c.locked ? L("맞추는 중", "Aligning") : c.history.last.map { String(format: "%.2f", abs($0.err)) } ?? L("맞춤", "Aligned") }
     var why: String {
+        if c.trouble == .silent { return L("\(josa(c.s.label, "이", "가")) 소리를 안 내는 것 같아요. 껐다 켜 보세요", "\(c.s.label) seems silent. Turn it off and on again") }
+        if c.trouble != nil { return L("맥 마이크가 못 듣고 있어요. 마지막으로 맞춘 값을 써요", "The Mac's microphone cannot hear. Using the last known timing") }
         guard c.locked else { return L("소리가 나면 5초 안에 두 스피커의 시간을 맞춰요", "Aligns both speakers within seconds of playback") }
         let n = c.s.label, d = Int(abs(c.s.lagMs).rounded())
         return c.s.lagMs >= 0 ? L("\(josa(n, "이", "가")) \(d)ms 늦게 울려서 \(josa(c.macName, "이", "가")) 기다려 줘요", "\(n) runs \(d) ms late, so the \(c.macName) waits for it") : L("\(josa(c.macName, "이", "가")) \(d)ms 늦어서 \(josa(n, "이", "가")) 기다려 줘요", "The \(c.macName) runs \(d) ms late, so \(n) waits for it")
