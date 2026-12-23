@@ -18,6 +18,8 @@ typedef struct {
     int   delayA, delayB;    // samples
     float gainA, gainB;      // linear, already includes headroom
     float ceiling;           // linear true-peak ceiling
+    float trimB;             // linear, after the limiter: fine volume between the external speaker's own steps
+    float bassB;             // linear: deep notes on the external speaker are held under this, so its small driver does not break up. 0 = off
 } HJParams;
 typedef struct { float peakA, peakB, reductionDB, lufsIn, lufsOut, autoGainDB, matchDB; long long frames; int idle; } HJMeters;
 typedef struct HJEngine HJEngine;

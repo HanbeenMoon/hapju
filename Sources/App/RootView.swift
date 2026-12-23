@@ -7,7 +7,7 @@ struct RootView: View {
         VStack(spacing: 12) {
             header
             HStack(alignment: .top, spacing: 12) {
-                scenes.frame(width: 192)
+                VStack(spacing: 12) { scenes; Card { levels } }.frame(width: 192)
                 VStack(spacing: 12) { Card { EQView(c: c) }; Card { dials } }
                 VStack(spacing: 12) {
                     Card(pad: 0) { VStack(spacing: 0) { DeskView(c: c).frame(minHeight: 220); Divider().overlay(T.line); SyncView(c: c).padding(14) } }
@@ -16,7 +16,7 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 16).padding(.bottom, 16).background(T.bg).foregroundStyle(T.ink).preferredColorScheme(.dark)
-        .overlay { if c.taste != nil { cover { TasteView(c: c) } } else if !c.driverInstalled { cover { empty("wrench.and.screwdriver", L("출력 장치가 없어요", "The output device is missing"), L("터미널에서 install.sh를 다시 실행해 주세요", "Run install.sh again in Terminal")) } } else if c.s.speakerUID.isEmpty { cover { FirstRun(c: c) } } else if !c.present { cover { VStack(spacing: 16) { empty("hifispeaker", L("\(josa(c.s.label, "을", "를")) 기다리고 있어요", "Waiting for \(c.s.label)"), L("스피커를 켜면 자동으로 함께 재생돼요", "Turn it on and both will play together")); if c.isBluetooth { Button(c.busy.isEmpty ? L("지금 연결", "Connect now") : c.busy) { c.connect() }.buttonStyle(Pill(on: true, tint: T.ext)).disabled(!c.busy.isEmpty) }; if !c.note.isEmpty { Text(c.note).font(.system(size: 12)).foregroundStyle(T.dim) }; Button(L("다른 스피커 고르기", "Choose another speaker")) { c.s.speakerUID = "" }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(T.dim) } } } }
+        .overlay { if c.leveling != nil { cover { LevelView(c: c) } } else if c.taste != nil { cover { TasteView(c: c) } } else if !c.driverInstalled { cover { empty("wrench.and.screwdriver", L("출력 장치가 없어요", "The output device is missing"), L("터미널에서 install.sh를 다시 실행해 주세요", "Run install.sh again in Terminal")) } } else if c.s.speakerUID.isEmpty { cover { FirstRun(c: c) } } else if !c.present { cover { VStack(spacing: 16) { empty("hifispeaker", L("\(josa(c.s.label, "을", "를")) 기다리고 있어요", "Waiting for \(c.s.label)"), L("스피커를 켜면 자동으로 함께 재생돼요", "Turn it on and both will play together")); if c.isBluetooth { Button(c.busy.isEmpty ? L("지금 연결", "Connect now") : c.busy) { c.connect() }.buttonStyle(Pill(on: true, tint: T.ext)).disabled(!c.busy.isEmpty) }; if !c.note.isEmpty { Text(c.note).font(.system(size: 12)).foregroundStyle(T.dim) }; Button(L("다른 스피커 고르기", "Choose another speaker")) { c.s.speakerUID = "" }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(T.dim) } } } }
         .animation(.snappy(duration: 0.25), value: c.s.scene)
     }
     func cover<V: View>(@ViewBuilder _ v: () -> V) -> some View { ZStack { T.bg.opacity(0.9); v().padding(28).frame(width: 420).background(T.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)) } }
@@ -53,14 +53,24 @@ struct RootView: View {
             Dial(title: L("창밖 비", "Rain"), help: L("화면 뒤 스피커에서만 비가 내려요", "Rain, only from the speaker behind the screen"), value: $c.s.sound.rain, tint: T.ext)
         }
     }
+    var levels: some View {
+        VStack(alignment: .leading, spacing: 12) { level(c.macName, T.mac, $c.s.macDB); level(c.s.label.isEmpty ? L("외부", "External") : c.s.label, T.ext, $c.s.extDB) }
+    }
+    func level(_ n: String, _ col: Color, _ v: Binding<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) { Circle().fill(col).frame(width: 7, height: 7); Text(n).lineLimit(1); Spacer(); Text(abs(v.wrappedValue) < 0.25 ? "0" : String(format: "%+.1f dB", v.wrappedValue)).monospacedDigit().foregroundStyle(T.dim) }.font(.system(size: 12))
+            Slider(value: v, in: -20...12).controlSize(.small).tint(col).accessibilityLabel(L("\(n) 음량", "\(n) level"))
+        }.onTapGesture(count: 2) { v.wrappedValue = 0 }.help(L("음량 키로 정한 크기에 더하거나 빼요. 두 번 누르면 0", "Added to the level set with the volume keys. Double-click for 0"))
+    }
     var tools: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button { seat.toggle() } label: { row("mic", L("내 자리에서 재기", "Measure my seat"), c.s.roomMic.isEmpty ? L("아이폰을 머리 자리에 두고 7초", "Hold an iPhone where your head is, 7 seconds") : L("\(c.s.roomMic)로 맞춤", "Tuned with \(c.s.roomMic)")) }.buttonStyle(.plain)
                 .popover(isPresented: $seat, arrowEdge: .leading) { VStack(alignment: .leading, spacing: 10) {
                     Text(L("어느 마이크로 잴까요?", "Which microphone?")).font(.system(size: 13, weight: .semibold))
-                    Text(L("큰 테스트음이 두 번 나요. 아이폰이나 외장 마이크를 귀 높이에 두면 두 스피커를 모두 보정하고, 맥 마이크로는 외부 스피커의 저음만 보정해요.", "You will hear two sweeps. An iPhone or external microphone at ear height corrects both speakers; the built-in one only corrects the external bass.")).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    ForEach(c.microphones) { m in Button { seat = false; c.calibrate(mic: m) } label: { Label(m.name, systemImage: m.transport == 0x626c746e ? "laptopcomputer" : "iphone") }.buttonStyle(.link) }
+                    Text(L("자동 맞춤보다 더 정확해요. 아이폰이나 외장 마이크를 귀 높이에 두세요. 큰 테스트음이 두 번 나요.", "More exact than automatic tuning. Hold an iPhone or external microphone at ear height; you will hear two sweeps.")).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(c.microphones) { m in Button { seat = false; c.calibrate(mic: m) } label: { Label(m.name, systemImage: "iphone") }.buttonStyle(.link) }
                     if !c.s.roomMic.isEmpty { Divider(); Button(L("보정 지우기", "Remove calibration")) { seat = false; c.clearSeat() }.buttonStyle(.link) } }.padding(16).frame(width: 280) }
+            Button { c.autoTune() } label: { row("wand.and.stars", L("자동으로 맞추기", "Tune automatically"), c.s.tuneB.isEmpty ? L("음량과 저음 균형을 알아서, 35초", "Volume and bass balance, 35 seconds") : L("맞춰져 있어요. 옮겼으면 다시, 10초", "Tuned. Moved something? 10 seconds")) }.buttonStyle(.plain)
             Button { c.tasteStart() } label: { row("ear", L("내 취향 찾기", "Find my taste"), c.s.tasteBass == 0 && c.s.tasteTreble == 0 && c.s.tasteMid == 0 ? L("둘 중 고르기 6번이면 끝", "Six quick either-or choices") : L("내 곡선이 적용돼 있어요", "Your curve is applied")) }.buttonStyle(.plain)
         }.disabled(!c.running || !c.busy.isEmpty).opacity(c.running ? 1 : 0.45)
     }
@@ -82,11 +92,19 @@ struct TasteView: View { @ObservedObject var c: Controller
     func side(_ a: Bool, _ t: String) -> some View { let on = c.taste?.playingA == a
         return VStack(spacing: 10) { Button { c.tastePlay(a) } label: { VStack(spacing: 6) { Text(t).font(.system(size: 34, weight: .semibold)); Text(on ? L("듣는 중", "Playing") : L("들어 보기", "Listen")).font(.system(size: 11.5)) }.foregroundStyle(on ? T.bg : T.ink).frame(maxWidth: .infinity).frame(height: 110).background(on ? T.mac : T.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(Rectangle()) }.buttonStyle(.plain); Button(L("이게 더 좋아", "I prefer this")) { c.tastePick(a) }.buttonStyle(Pill()) } }
 }
+struct LevelView: View { @ObservedObject var c: Controller
+    var body: some View { let l = c.leveling ?? Leveling()
+        VStack(alignment: .leading, spacing: 16) {
+            if l.failed {
+                Text(L("잘 듣지 못했어요", "Could not hear it well")).font(.system(size: 17, weight: .semibold)); Text(L("주변이 조용할 때 다시 해 주세요", "Try again when it is quieter")).font(.system(size: 12.5)).foregroundStyle(T.dim); HStack { Spacer(); Button(L("닫기", "Close")) { c.leveling = nil }.buttonStyle(Pill()) }
+            } else {
+                Text(L("자동으로 맞추고 있어요", "Tuning automatically")).font(.system(size: 17, weight: .semibold)); Text(L("테스트음으로 두 스피커와 방을 재요. 끝날 때까지 조용히 기다려 주세요", "Test sweeps measure both speakers and the room. Please stay quiet until it is done")).font(.system(size: 12.5)).foregroundStyle(T.dim).fixedSize(horizontal: false, vertical: true); ProgressView(value: l.progress).tint(T.mac)
+            } } }
+}
 struct SettingsView: View { @ObservedObject var c: Controller
     var body: some View { VStack(alignment: .leading, spacing: 14) {
         VStack(alignment: .leading, spacing: 6) { Picker(L("역할", "Roles"), selection: $c.s.sound.role) { ForEach(Role.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented); Text(c.s.sound.role.help).font(.system(size: 11)).foregroundStyle(.secondary) }
         if c.s.sound.role == .sub { slider(L("교차점", "Crossover"), $c.s.sound.crossover, 80...400) { "\(Int($0)) Hz" } }
-        slider(L("\(c.macName) 크기", "\(c.macName) level"), $c.s.balanceDB, -15...15) { String(format: "%+.0f dB", $0) }
         slider(L("좌우 폭", "Width"), $c.s.sound.width, 0...2) { "\(Int($0 * 100))%" }
         Divider()
         Toggle(L("곡마다 다른 크기를 고르게", "Even out loudness between tracks"), isOn: $c.s.sound.autoLevel); Toggle(L("작게 들을 때 저음·고음 채우기", "Restore bass and treble at low volume"), isOn: $c.s.sound.loudness)

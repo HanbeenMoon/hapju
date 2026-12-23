@@ -5,16 +5,18 @@ import Foundation
 /// Signal generation and analysis for the microphone measurements. Recordings live in memory only.
 enum Measure {
     static let fft = FFT(16), lock = NSLock()
-    /// band-limited pseudo-noise: 10.5–15.5 kHz at a very low level, so tracking is practically inaudible under music
-    static func noise(_ n: Int, _ fs: Double, rms: Double, seed: UInt64) -> [Float] {
-        var x = seed, z = [[Double]](repeating: [0, 0], count: 8)
-        func coef(_ hp: Bool, _ f: Double) -> [Double] { let w = 2 * Double.pi * min(f, fs * 0.45) / fs, c = cos(w), a = sin(w) / 1.6, d = 1 + a; let b = hp ? [(1 + c) / 2, -(1 + c), (1 + c) / 2] : [(1 - c) / 2, 1 - c, (1 - c) / 2]; return b.map { $0 / d } + [-2 * c / d, (1 - a) / d] }
-        let q = (0..<4).map { _ in coef(true, 10500) } + (0..<4).map { _ in coef(false, 15500) }
-        var o = [Double](repeating: 0, count: n)
-        for i in 0..<n { x ^= x << 13; x ^= x >> 7; x ^= x << 17; var v = Double(Int64(bitPattern: x)) / 9.3e18
-            for k in 0..<8 { let b = q[k], y = b[0] * v + z[k][0]; z[k][0] = b[1] * v - b[3] * y + z[k][1]; z[k][1] = b[2] * v - b[4] * y; v = y }; o[i] = v }
-        let g = rms / sqrt(o.reduce(0) { $0 + $1 * $1 } / Double(n)), F = 0.25 * fs
-        return o.enumerated().map { Float($1 * g * min(1, min(Double($0) / F, Double(n - $0) / F))) }
+    /// where the timing signal lives, tried from the top: the first is above most adults' hearing, the last works on almost any speaker
+    static let bands: [(lo: Double, hi: Double)] = [(17000, 19000), (15500, 18000), (10500, 15500)]
+    /// pseudo-noise with steep edges, built in the frequency domain so nothing leaks down into the audible range
+    static func noise(_ n: Int, _ fs: Double, rms: Double, seed: UInt64, band: Int = 2) -> [Float] {
+        var bits = 10; while 1 << bits < n { bits += 1 }
+        let f = FFT(bits), N = f.n, lo = bands[band].lo, hi = min(bands[band].hi, fs * 0.46), edge = 250.0; var x = seed, re = [Double](repeating: 0, count: N), im = re
+        for k in 1..<N / 2 { let hz: Double = Double(k) * fs / Double(N); if hz < lo || hz > hi { continue }
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17; let phase: Double = Double(x >> 11) / 9007199254740992 * 2 * Double.pi, near: Double = min(hz - lo, hi - hz) / edge, w: Double = near >= 1 ? 1 : 0.5 - 0.5 * cos(Double.pi * near)
+            re[k] = w * cos(phase); im[k] = w * sin(phase); re[N - k] = re[k]; im[N - k] = -im[k] }
+        f.run(&re, &im, inverse: true)
+        var e = 0.0; for i in 0..<n { e += re[i] * re[i] }; let g: Double = rms / sqrt(e / Double(n)), F: Double = 0.25 * fs
+        return (0..<n).map { i -> Float in let u: Double = min(1, min(Double(i), Double(n - i)) / F); return Float(re[i] * g * (0.5 - 0.5 * cos(Double.pi * u))) }
     }
     static func resample(_ x: [Float], _ from: Double, _ to: Double) -> [Float] {
         if from == to || x.isEmpty { return x }; let r = from / to, n = Int(Double(x.count) / r), W = 16, c = min(1, to / from)
@@ -22,14 +24,15 @@ enum Measure {
             for k in max(0, b - W + 1)...max(max(0, b - W + 1), min(x.count - 1, b + W)) { let d = t - Double(k), a = Double.pi * d * c; let w = 0.5 + 0.5 * cos(.pi * d / Double(W + 1)); s += Double(x[k]) * (abs(a) < 1e-9 ? 1 : sin(a) / a) * w * c }; return Float(s) }
     }
     /// arrival time (ms) and confidence. Chunks are short and summed as energy, so clock skew cannot smear the peak.
-    static func arrival(_ r: [Float], _ ref: [Float], _ fs: Double, around: Double? = nil) -> (ms: Double, z: Double) {
+    static func arrival(_ r: [Float], _ ref: [Float], _ fs: Double, around: Double? = nil, band: Int = 2) -> (ms: Double, z: Double) {
+        let low = bands[band].lo, high = bands[band].hi
         let L = Int(0.4 * fs), n = fft.n, maxLag = min(n - L, Int(0.7 * fs)); var acc = [Double](repeating: 0, count: maxLag), c = 0
         lock.lock(); defer { lock.unlock() }
         while (c + 1) * L <= ref.count {
             var ar = [Double](repeating: 0, count: n), ai = ar, br = ar, bi = ar
             for i in 0..<L { ar[i] = Double(ref[c * L + i]) }; for i in 0..<min(n, L + maxLag) where c * L + i < r.count { br[i] = Double(r[c * L + i]) }
             fft.run(&ar, &ai); fft.run(&br, &bi)
-            for i in 0..<n { let f: Double = Double(i) * fs / Double(n); guard i <= n / 2, f > 10000, f < 16000 else { br[i] = 0; bi[i] = 0; continue }
+            for i in 0..<n { let f: Double = Double(i) * fs / Double(n); guard i <= n / 2, f > low, f < high else { br[i] = 0; bi[i] = 0; continue }
                 let a: Double = ar[i], b: Double = ai[i], c: Double = br[i], d: Double = bi[i], w: Double = 1 / (hypot(c, d) * hypot(a, b) + 1e-12)
                 br[i] = (c * a + d * b) * w; bi[i] = (d * a - c * b) * w }
             fft.run(&br, &bi, inverse: true); for i in 0..<maxLag { acc[i] += br[i] * br[i] + bi[i] * bi[i] }; c += 1 }
@@ -46,8 +49,8 @@ enum Measure {
             let phase: Double = rate * (exp(t / T * L) - 1); return Float(amp * min(1, min(rise, fall)) * sin(phase))
         }
     }
-    /// impulse response → arrival (ms), 1/3-octave response (dB) on Design.roomF, signal-to-noise (dB)
-    static func response(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> (ms: Double, dB: [Double], snr: Double) {
+    /// deconvolved recording: the impulse response, starting at the first recorded sample
+    static func impulse(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> [Double] {
         let f = FFT(18), n = f.n; var xr = [Double](repeating: 0, count: n), xi = xr, sr = xr, si = xr
         for (i, v) in rec.prefix(n).enumerated() { xr[i] = Double(v) }; for (i, v) in sig.enumerated() { sr[i] = Double(v) }
         f.run(&xr, &xi); f.run(&sr, &si); var pw = [Double](repeating: 0, count: n); for i in 0..<n { let r: Double = sr[i], m: Double = si[i]; pw[i] = r * r + m * m }
@@ -58,6 +61,11 @@ enum Measure {
             xr[i] = (ar * br + ai * bi) * w; xi[i] = (ai * br - ar * bi) * w
         }
         f.run(&xr, &xi, inverse: true)
+        return xr
+    }
+    /// impulse response → arrival (ms), 1/3-octave response (dB) on Design.roomF, signal-to-noise (dB)
+    static func response(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> (ms: Double, dB: [Double], snr: Double) {
+        let xr = impulse(rec, sig, fs), n = xr.count
         let m = min(rec.count, n / 2), p = (0..<m).max { abs(xr[$0]) < abs(xr[$1]) } ?? 0; let sorted = (0..<m).map { abs(xr[$0]) }.sorted()
         let g = FFT(16); var hr = [Double](repeating: 0, count: g.n), hi = hr; let pre = Int(0.03 * fs), len = Int(0.3 * fs)
         for i in 0..<len where p - pre + i >= 0 && p - pre + i < n { let g: Double = i < len / 2 ? 1 : Design.fade(i - len / 2, len / 2); hr[i] = xr[p - pre + i] * g }

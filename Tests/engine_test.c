@@ -6,11 +6,12 @@
 #include <string.h>
 #include <time.h>
 static int fails; static void check(const char *n, int ok, double v) { printf("%s  %-44s %.6g\n", ok ? "ok  " : "FAIL", n, v); fails += !ok; }
-static HJParams flat(void) { return (HJParams){.width = 1, .hall = 1.4f, .gainA = 1, .gainB = 1, .ceiling = 0.98f, .targetLUFS = -18}; }
+static HJParams flat(void) { return (HJParams){.width = 1, .hall = 1.4f, .gainA = 1, .gainB = 1, .trimB = 1, .ceiling = 0.98f, .targetLUFS = -18}; }
 enum { N = 48000 * 4, B = 480 };
 static float in[N * 2], A[N * 2], O[N * 2];
 static double go(HJEngine *e, int n) { clock_t t = clock(); for (int i = 0; i + B <= n; i += B) hj_process(e, in + i * 2, in + i * 2 + 1, 2, A + i * 2, 2, O + i * 2, 2, B); return (double)(clock() - t) / CLOCKS_PER_SEC / (n / 48000.0); }
 static uint32_t r = 7; static float rnd(void) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return (int32_t)r / 2147483648.f; }
+static double tone(const float *x, double f) { const int M = 96000, o = N - M - 4800; double c = 0, s = 0; for (int i = 0; i < M; i++) { double h = 1 - cos(2 * M_PI * i / M), v = x[2 * (o + i)] * h; c += v * cos(2 * M_PI * f * i / 48000); s += v * sin(2 * M_PI * f * i / 48000); } return 2 * hypot(c, s) / M; }
 int main(void) {
     const int L = hj_latency(); HJParams p = flat();
     { HJEngine *e = hj_new(48000); hj_set(e, &p); for (int i = 0; i < N * 2; i++) in[i] = 0.3f * rnd(); go(e, N); double m = 0, d = 0; for (int i = 48000; i < N - 2000; i++) { m = fmax(m, fabs(A[2 * i] - in[2 * (i - L)])); d = fmax(d, fabs(A[2 * i + 1] - O[2 * i + 1])); }
@@ -24,5 +25,11 @@ int main(void) {
     { HJEngine *e = hj_new(48000); p = flat(); p.dialogue = p.night = p.warmth = p.bass = p.vinyl = p.rain = p.space = p.stage = 1; p.width = 1.8f; p.autoLevel = 1; p.hall = 2.4f; hj_set(e, &p); for (int i = 0; i < N * 2; i++) in[i] = 0.5f * rnd() * (i % 50000 < 30000); double c = go(e, N); double mx = 0; int bad = 0; for (int i = 0; i < N * 2 - 2 * B; i++) { bad += !isfinite(A[i]) || !isfinite(O[i]); mx = fmax(mx, fmax(fabs(A[i]), fabs(O[i]))); } check("everything on: finite", !bad, bad); check("everything on: under the ceiling", mx <= 0.981, mx); check("everything on: CPU share of one core", c < 0.10, c);
       memset(in, 0, sizeof in); p = flat(); hj_set(e, &p); for (int k = 0; k < 4; k++) c = go(e, N); HJMeters m; hj_meters(e, &m); check("silence goes idle", m.idle == 1, c); hj_free(e); }
     { HJEngine *e = hj_new(48000); p = flat(); p.space = 1; p.hall = 2; hj_set(e, &p); memset(in, 0, sizeof in); in[96000] = 0.5f; go(e, N); double e1 = 0, e2 = 0; for (int i = 0; i < 9600; i++) { e1 += pow(O[2 * (60000 + i)], 2); e2 += pow(O[2 * (108000 + i)], 2); } double rt = 60 / (10 * log10(e1 / e2)); check("hall decay time near 2 s", rt > 1.0 && rt < 2.3, rt); hj_free(e); }
+    // a loud bass note under a quiet voice: the tube effect must not make the voice rattle
+    { HJEngine *e = hj_new(48000); p = flat(); p.warmth = 1; hj_set(e, &p); for (int i = 0; i < N; i++) in[2 * i] = in[2 * i + 1] = 0.5f * sinf(2 * M_PI * 80.0 * i / 48000) + 0.05f * sinf(2 * M_PI * 1300.0 * i / 48000); go(e, N); double v = tone(A, 1300), s = 0; for (int k = -2; k <= 2; k++) if (k) s += pow(tone(A, 1300 + 80 * k), 2); check("tube warmth: bass does not modulate voices (%)", 100 * sqrt(s) / v < 3, 100 * sqrt(s) / v); double h = 0; for (int k = 2; k < 7; k++) h += pow(tone(A, 80 * k), 2); check("tube warmth: a bass note stays clean (%)", 100 * sqrt(h) / tone(A, 80) < 1, 100 * sqrt(h) / tone(A, 80));
+      for (int i = 0; i < N; i++) in[2 * i] = in[2 * i + 1] = 0.3f * sinf(2 * M_PI * 1000.0 * i / 48000); go(e, N); check("tube warmth: voices still gain overtones (%)", tone(A, 3000) / tone(A, 1000) > 0.005, 100 * tone(A, 3000) / tone(A, 1000)); hj_free(e); }
+    // deep-bass guard on the external speaker
+    { HJEngine *e = hj_new(48000); p = flat(); p.bassB = 0.5f; hj_set(e, &p); for (int i = 0; i < N; i++) in[2 * i] = in[2 * i + 1] = 0.3f * sinf(2 * M_PI * 70.0 * i / 48000) + 0.2f * sinf(2 * M_PI * 900.0 * i / 48000); go(e, N); double m = 0; for (int i = 48000; i < N - 2000; i++) m = fmax(m, fabs(O[2 * i] - A[2 * i])); check("bass guard: untouched below its limit", m < 1e-5, m);
+      p.bassB = 0.05f; hj_set(e, &p); go(e, N); double b = tone(O, 70), t3 = tone(O, 210) / b; check("bass guard: deep notes held near the limit", b < 0.08 && b > 0.03, b); check("bass guard: voices unchanged (dB)", fabs(20 * log10(tone(O, 900) / 0.2)) < 0.3, 20 * log10(tone(O, 900) / 0.2)); check("bass guard: adds no distortion of its own (%)", t3 < 0.01, 100 * t3); check("bass guard: the MacBook keeps its bass", fabs(tone(A, 70) - 0.3) < 0.003, tone(A, 70)); hj_free(e); }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails;
 }

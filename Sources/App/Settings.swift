@@ -48,8 +48,12 @@ struct Settings: Codable {
     var scene = "music", sound = Scene.all[1].sound
     var tasteBass = 0.0, tasteMid = 0.0, tasteTreble = 0.0, tasteOn = true
     var lagMs = 110.0, driftPerMin = 0.0, seatOffsetMs: Double? = nil
-    var balanceDB = 0.0
-    var curve: [[Double]] = [[0, -63], [0.03, -45], [0.0625, -36], [0.1875, -25], [0.3125, -15], [0.4375, -7.5], [0.625, 0], [1, 0]] // external volume → built-in dB; measured on a small Bluetooth speaker
+    var macDB = 0.0, extDB = 0.0, macBands = Sound.flat, extBands = Sound.flat // the listener's own level and EQ for each speaker, kept across scenes
+    var extTrimDB = 0.0, levelsMeasured = false, extLevels = VolumeMap.typical, macLevels: [[Double]] = [] // see VolumeMap
+    var woofer = false, tuneMidA = 0.0, tuneB: [Double] = [] // see Tuning
+    var compact = true // a portable speaker with a small driver: keep the deepest notes away from it
+    var probeBand = 0 // see Measure.bands
+    var lastVolume = -1.0, lastExternal = -1.0
     var listener = Place(x: 0, y: -0.55), speaker = Place(x: 0, y: 0.5)
     var roomOn = true, roomA: [Double] = [], roomB: [Double] = [], roomMic = ""
 }
