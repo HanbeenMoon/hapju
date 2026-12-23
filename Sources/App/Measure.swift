@@ -33,7 +33,7 @@ enum Measure {
                 let a: Double = ar[i], b: Double = ai[i], c: Double = br[i], d: Double = bi[i], w: Double = 1 / (hypot(c, d) * hypot(a, b) + 1e-12)
                 br[i] = (c * a + d * b) * w; bi[i] = (d * a - c * b) * w }
             fft.run(&br, &bi, inverse: true); for i in 0..<maxLag { acc[i] += br[i] * br[i] + bi[i] * bi[i] }; c += 1 }
-        let win = around.map { max(0, Int(($0 - 4) / 1000 * fs))..<max(0, min(maxLag, Int(($0 + 4) / 1000 * fs))) } ?? 0..<maxLag
+        var win = 0..<maxLag; if let ms = around { let lo: Int = Int((ms - 4) / 1000 * fs), hi: Int = Int((ms + 4) / 1000 * fs), end: Int = max(0, min(maxLag, hi)); win = min(max(0, lo), end)..<end }
         guard c > 0, !win.isEmpty else { return (0, 0) }
         let p = win.max { acc[$0] < acc[$1] }!, mean = acc.reduce(0, +) / Double(maxLag), sd = sqrt(acc.reduce(0.0) { (s: Double, v: Double) -> Double in s + (v - mean) * (v - mean) } / Double(maxLag))
         return (Double(p) / fs * 1000, (acc[p] - mean) / (sd + 1e-30))
