@@ -7,6 +7,8 @@ final class Duo {
     private(set) var engine: OpaquePointer?, fs = 48000.0, generation = 0, error = ""
     private var agg = Dev(0), tap = Dev(0), proc: AudioDeviceIOProcID?
     var running: Bool { engine != nil }
+    /// true while the engine that was running at generation `g` still exists; check before using a pointer kept across a delay
+    func alive(_ g: Int) -> Bool { engine != nil && generation == g }
 
     func start(external: String, builtIn: String) -> Bool {
         guard engine == nil else { return true }

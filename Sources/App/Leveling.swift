@@ -21,12 +21,12 @@ extension Controller {
         measuringLevels = true; bypass = false; leveling = Leveling(before: s.extTrimDB); setVolume(x, extSteps[0]); setMute(b, false); setMute(x, false)
         func finish(_ ok: Bool) { measuringLevels = false; setVolume(v, keep.0); setVolume(x, keep.1); followVolume(); leveling?.stage = ok ? .listening : .failed; if ok { pulse() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            guard self.duo.generation == g, self.leveling != nil else { _ = rec.stop(); finish(false); return }
+            guard self.duo.alive(g), self.leveling != nil else { _ = rec.stop(); finish(false); return }
             let p0 = rec.position, t0 = DispatchTime.now(); hj_probe(e, pa, pb, Int32(n), 0, 1)
             for i in 0..<count { DispatchQueue.main.asyncAfter(deadline: t0 + Double(i) * slot + (i < extSteps.count ? 0.12 : 0)) { // the previous sweep is still in the air for a moment
-                guard self.duo.generation == g else { return }; self.leveling?.progress = Double(i) / Double(count)
+                guard self.duo.alive(g) else { return }; self.leveling?.progress = Double(i) / Double(count)
                 if i < extSteps.count { setVolume(x, extSteps[i]) } else { setVolume(b, macSteps[i - extSteps.count]) } } }
-            DispatchQueue.main.asyncAfter(deadline: t0 + Double(count) * slot + 0.5) { let r = rec.stop()
+            DispatchQueue.main.asyncAfter(deadline: t0 + Double(count) * slot + 0.5) { let r = rec.stop(); guard self.duo.alive(g) else { finish(false); return }
                 DispatchQueue.global(qos: .userInitiated).async {
                     let y = Measure.resample(Array(r[min(p0, r.count)...]), rec.fs, fs); var out: [(Double, Double, Double, Double)?] = [], ir: [[Double]] = []
                     for i in 0..<count { let a = Int((Double(i) * slot + lead - 0.05) * fs), z = min(y.count, a + Int((T + 0.55) * fs)); ir.append(z - a > Int((T + 0.2) * fs) ? Measure.impulse(y[a..<z], Measure.sweep(fs, seconds: T, amp: amps[i]), fs) : []) }
@@ -36,7 +36,7 @@ extension Controller {
                     for i in 0..<count { guard !ir[i].isEmpty else { out.append(nil); continue }
                         let q = Measure.levels(ir[i], at: i < extSteps.count ? at.0 : at.1, fs, [(80, 250), (300, 5000), (6000, 14000)]), l = q[0].dB, m = q[1].dB, h = q[2].dB
                         let vol = i < extSteps.count ? extSteps[i] : macSteps[i - extSteps.count]; trace(String(format: "level %@ %.4f amp %.3f: low %.1f mid %.1f high %.1f clear %.0f", i < extSteps.count ? "ext" : "mac", vol, amps[i], l, m, h, q[1].clear)); out.append(q[1].clear > 4 ? (vol, l, m, h) : nil) }
-                    DispatchQueue.main.async { finish(self.keepLevels(Array(out[..<extSteps.count]).compactMap { $0 }, Array(out[extSteps.count...]).compactMap { $0 })) } } } }
+                    DispatchQueue.main.async { finish(self.duo.alive(g) && self.keepLevels(Array(out[..<extSteps.count]).compactMap { $0 }, Array(out[extSteps.count...]).compactMap { $0 })) } } } }
     }
     private func amp(_ dB: Double) -> Double { max(0.02, min(0.7, 0.2 * pow(10, (-22 - dB) / 20))) }
     private func keepLevels(_ e: [(Double, Double, Double, Double)], _ m: [(Double, Double, Double, Double)]) -> Bool {
@@ -61,7 +61,9 @@ extension Measure {
             g.run(&re, &im); return bands.map { lo, hi in let i0 = max(1, Int(lo * Double(g.n) / fs)), i1 = min(g.n / 2, Int(hi * Double(g.n) / fs)); var e = 0.0; for i in i0...max(i0, i1) { let pw: Double = re[i] * re[i] + im[i] * im[i]; e += pw / Double(i) }; return e } // pink weighting
         }
         let s = power(a), n = z + len < a - Int(0.05 * fs) ? power(z) : s.map { _ in 0 }
-        return zip(s, n).map { (10 * log10(max($0 - $1, $0 * 0.05) + 1e-20), 10 * log10(($0 + 1e-20) / ($1 + 1e-20))) }
+        var out: [(dB: Double, clear: Double)] = []
+        for i in s.indices { let sig: Double = s[i], noise: Double = n[i], net: Double = max(sig - noise, sig * 0.05), ratio: Double = (sig + 1e-20) / (noise + 1e-20); out.append((dB: 10 * log10(net + 1e-20), clear: 10 * log10(ratio))) }
+        return out
     }
     /// soft mid-range noise, 250 Hz – 3 kHz: the part of music that decides how loud it feels
     static func burst(_ fs: Double, seconds: Double, rms: Double) -> [Float] {

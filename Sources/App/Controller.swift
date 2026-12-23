@@ -106,6 +106,7 @@ final class Controller: ObservableObject {
     }
     private func halt() {
         tick?.invalidate(); tick = nil; duo.stop(); running = false; locked = false
+        if measuringLevels { if let e = ext, s.lastExternal >= 0 { setVolume(e, s.lastExternal) } } else if leveling != nil { leveling = nil } // never leave the speaker at a test volume
         if let v = savedVolume, let b = builtIn { setVolume(b, v); setMute(b, savedMute); savedVolume = nil }
     }
     private func second() {
@@ -232,7 +233,7 @@ final class Controller: ObservableObject {
         let sig = Measure.sweep(fs, seconds: T, amp: 0.2), n = Int((2 * slot) * fs); var a = [Float](repeating: 0, count: n), b = a
         a.replaceSubrange(0..<sig.count, with: sig); let o = Int(slot * fs); b.replaceSubrange(o..<o + sig.count, with: sig)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            guard self.duo.generation == g else { _ = rec.stop(); self.busy = ""; return }
+            guard self.duo.alive(g) else { _ = rec.stop(); self.busy = ""; return }
             let p0 = rec.position; hj_probe(e, a, b, Int32(n), 0, 1)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2 * slot + 0.9) { let r = rec.stop(); self.busy = L("계산하는 중", "Working it out")
                 DispatchQueue.global(qos: .userInitiated).async {
