@@ -20,13 +20,16 @@ final class Controller: ObservableObject {
     @Published var busy = ""
     @Published var bypass = false { didSet { push() } }
     @Published var taste: Taste?
+    @Published var leveling: Leveling? { didSet { if (leveling == nil) != (oldValue == nil) { followVolume() } } }
+    var measuringLevels = false
     var windowVisible = false { didSet { if !windowVisible { quitIfIdle() } } }
     let duo = Duo()
 
     private var tick: Timer?, watched = Set<Dev>(), sawSpeaker = false, holdDefaultUntil = Date.distantPast
     private var anchor = Date(), appliedA: Int32 = -1, appliedB: Int32 = -1, savedVolume: Double?, savedMute = false, lastVirtual = -1.0, settingExternal = Date.distantPast
     private var lastSound = Date(), frames: Int64 = 0, stuck = 0, loud = 0, headroom = 0.0, firWork: DispatchWorkItem?, saveWork: DispatchWorkItem?
-    private var probing = false, sure = false, nextProbe = Date.distantPast, step = 0, weak = 0, pending: Double?, points: [(Double, Double)] = [], gen = 0
+    var trimDB = 0.0
+    private(set) var probing = false, sure = false, nextProbe = Date.distantPast, step = 0, weak = 0, pending: Double?, points: [(Double, Double)] = [], gen = 0
     private let firQueue = DispatchQueue(label: "hapju.fir", qos: .userInitiated)
 
     var ext: Dev? { device(s.speakerUID) }
@@ -71,7 +74,7 @@ final class Controller: ObservableObject {
     private func quitIfIdle() { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !self.present && !self.windowVisible { trace("no speaker, quitting"); NSApp.terminate(nil) } } }
     func select(_ both: Bool) { if both, let v = virtual { setDefaultOutput(v) } else if !both, let b = builtIn { holdDefaultUntil = .distantPast; setDefaultOutput(b) } }
     func toggle() { if present { select(!active) } else { connect() } }
-    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
+    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
 
     // MARK: Bluetooth
     private var bt: IOBluetoothDevice? { s.speakerUID.contains(":output") ? IOBluetoothDevice(addressString: String(s.speakerUID.prefix(17))) : nil }
@@ -96,7 +99,9 @@ final class Controller: ObservableObject {
         guard duo.start(external: s.speakerUID, builtIn: uid(b)) else { note = L("소리 엔진을 켜지 못했어요: ", "Could not start the engine: ") + duo.error; return }
         running = true; locked = false; anchor = Date(); lastSound = Date(); stuck = 0; loud = 0; appliedA = -1
         gen = duo.generation; nextProbe = Date().addingTimeInterval(0.8); step = 0; weak = 0; pending = nil; points = []
-        lastVirtual = volume(e); setVolume(v, lastVirtual); followVolume(); redesign(); push()
+        // same loudness as before: our own last setting if the speaker still has it, otherwise whatever the speaker is at
+        let ve = volume(e); lastVirtual = s.lastVolume >= 0 && abs(ve - s.lastExternal) < 0.012 ? s.lastVolume : VolumeMap.volume(macTable(b), VolumeMap.level(s.extLevels, ve) - s.extTrimDB - extOwn)
+        setVolume(v, lastVirtual); followVolume(); redesign(); push()
         tick?.invalidate(); tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.second() }; tick?.tolerance = 0.2
     }
     private func halt() {
@@ -108,6 +113,7 @@ final class Controller: ObservableObject {
         var m = HJMeters(); hj_meters_peek(e, &m)
         if m.frames == frames { stuck += 1; if stuck >= 4 { trace("IO stalled, restarting"); halt(); refresh(); return } } else { stuck = 0 }; frames = m.frames
         if m.lufsIn > -60 && m.idle == 0 { lastSound = Date(); loud += 1 } else { loud = 0 }
+        if leveling != nil { lastSound = Date() }
         if s.sound.rain > 0 && m.idle == 0 && Date().timeIntervalSince(lastSound) < 1800 { } else if Date().timeIntervalSince(lastSound) > 120 && !someonePlaying { trace("quiet, sleeping"); tick?.invalidate(); tick = nil; duo.stop(); running = false; return }
         push(); track()
     }
@@ -117,25 +123,27 @@ final class Controller: ObservableObject {
         if isVirtual { onChange(d, adr(kAudioDevicePropertyDeviceIsRunningSomewhere)) { [weak self] in guard let c = self, c.active, !c.duo.running else { return }; c.launchEngine() } }
         else { onChange(d, adr(kAudioDevicePropertyNominalSampleRate)) { [weak self] in guard let c = self, c.duo.running, rate(d) != c.duo.fs else { return }; trace("rate change"); c.halt(); c.refresh() } }
     }
-    /// one volume for both: the keys move the Hapju device, the speakers follow on a measured curve
-    private func followVolume() {
-        guard duo.running, let v = virtual, let e = ext, let b = builtIn else { return }
+    /// one volume for both: the MacBook moves exactly as its own keys would, the external speaker is set to sound equally loud
+    func followVolume() {
+        guard duo.running, !measuringLevels, let v = virtual, let e = ext, let b = builtIn else { return }
         let x = volume(v), mute = muted(v) || x <= 0.001
-        if abs(volume(e) - x) > 0.005 { settingExternal = Date(); setVolume(e, x) }
+        let to = VolumeMap.external(s.extLevels, macLevel(x) + s.extTrimDB + extOwn); trimDB = to.trim
+        if abs(volume(e) - to.volume) > 0.005 { settingExternal = Date(); setVolume(e, to.volume) }
         if muted(e) != mute { settingExternal = Date(); setMute(e, mute) }
-        setMute(b, mute); put(b, adr(kAudioDevicePropertyVolumeDecibels, outScope), Float(max(-63, min(0, level(x) + s.balanceDB))))
+        setMute(b, mute); setVolume(b, macOwn == 0 ? x : VolumeMap.volume(macTable(b), macLevel(x) + macOwn)); push()
+        if s.lastVolume != x || s.lastExternal != to.volume { var n = s; n.lastVolume = x; n.lastExternal = to.volume; s = n }
         if abs(x - lastVirtual) > 0.01 { lastVirtual = x; redesign() }
     }
     private func externalButtons() { // the speaker's own +/- buttons
-        guard duo.running, let v = virtual, let e = ext, Date().timeIntervalSince(settingExternal) > 1 else { return }
-        if abs(volume(e) - volume(v)) > 0.03 { setVolume(v, volume(e)) }
+        guard duo.running, !measuringLevels, let v = virtual, let e = ext, let b = builtIn, Date().timeIntervalSince(settingExternal) > 1, abs(volume(e) - s.lastExternal) > 0.012 else { return }
+        setVolume(v, VolumeMap.volume(macTable(b), VolumeMap.level(s.extLevels, volume(e)) - s.extTrimDB - extOwn)); followVolume()
     }
-    func level(_ x: Double) -> Double {
-        let c = s.curve; if x <= c[0][0] { return c[0][1] }
-        for i in 1..<c.count where x <= c[i][0] { let t = (x - c[i-1][0]) / (c[i][0] - c[i-1][0]); return c[i-1][1] + t * (c[i][1] - c[i-1][1]) }
-        return c.last![1]
-    }
-    var phon: Double { 78 + level(max(0.05, lastVirtual < 0 ? 0.4 : lastVirtual)) }
+    func macTable(_ b: Dev) -> [[Double]] { s.macLevels.count > 2 ? s.macLevels : (1...16).map { let x = Double($0) / 16; return [x, taper(b, x)] } }
+    /// what each speaker plays above the common level: the listener's own slider, plus the room its EQ boost took away. Off while balancing by ear.
+    private var macOwn: Double { leveling != nil ? 0 : s.macDB + Design.boost(s, external: false) }
+    private var extOwn: Double { leveling != nil ? 0 : s.extDB + Design.boost(s, external: true) }
+    func macLevel(_ x: Double) -> Double { builtIn.map { VolumeMap.level(macTable($0), x) } ?? 0 }
+    var phon: Double { 78 + max(-50, macLevel(max(0.05, lastVirtual < 0 ? 0.4 : lastVirtual))) }
 
     // MARK: parameters
     private func settingsChanged(_ old: Settings) {
@@ -143,7 +151,8 @@ final class Controller: ObservableObject {
         if old.alias != s.alias, present { Driver.configure(visible: true, name: title); statusChanged?() }
         guard duo.running else { return }
         if old.sound != s.sound || old.tasteBass != s.tasteBass || old.tasteMid != s.tasteMid || old.tasteTreble != s.tasteTreble || old.tasteOn != s.tasteOn || old.roomOn != s.roomOn || old.roomA != s.roomA || old.roomB != s.roomB { redesign() }
-        if old.balanceDB != s.balanceDB { followVolume() }
+        if old.macBands != s.macBands || old.extBands != s.extBands { redesign(); followVolume() }
+        if old.macDB != s.macDB || old.extDB != s.extDB || old.extTrimDB != s.extTrimDB || old.extLevels != s.extLevels { followVolume() }
         push()
     }
     private func redesign() {
@@ -164,8 +173,8 @@ final class Controller: ObservableObject {
         guard let e = duo.engine else { return }; let x = s.sound; var p = HJParams()
         p.width = Float(x.width); p.stage = Float(x.stage); p.space = Float(x.role == .ambience ? max(0.3, x.space) : x.space); p.hall = Float(x.hall)
         p.dialogue = Float(x.dialogue); p.night = Float(x.night); p.warmth = Float(x.warmth); p.bass = Float(x.bass); p.vinyl = Float(x.vinyl); p.rain = Float(x.rain)
-        p.autoLevel = x.autoLevel ? 1 : 0; p.targetLUFS = -16; p.bypass = bypass ? 1 : 0; p.ceiling = 0.89
-        let g = Float(pow(10, -headroom / 20)); p.gainA = g; p.gainB = g
+        p.autoLevel = x.autoLevel ? 1 : 0; p.targetLUFS = -16; p.bypass = bypass ? 1 : 0; p.ceiling = 0.89; p.trimB = Float(pow(10, trimDB / 20))
+        let g: Float = leveling != nil ? 0 : Float(pow(10, -headroom / 20)); p.gainA = g * Float(pow(10, -Design.boost(s, external: false) / 20)); p.gainB = g * Float(pow(10, -Design.boost(s, external: true) / 20))
         let d = lagNow + seatOffset - (x.role == .ambience ? 12 : 0)
         func samples(_ ms: Double) -> Int32 { let n: Double = max(0, ms) * duo.fs / 1000; return Int32(min(100_000, n).rounded()) }
         p.delayA = samples(d); p.delayB = samples(-d)
@@ -175,7 +184,7 @@ final class Controller: ObservableObject {
     // MARK: time tracking
     private let steps: [Double] = [15, 45, 90, 180, 300]
     private func track() {
-        guard !probing, busy.isEmpty, loud >= 1 || (!locked && weak < 4), Date() > nextProbe else { return }
+        guard !probing, leveling == nil, busy.isEmpty, loud >= 1 || (!locked && weak < 4), Date() > nextProbe else { return }
         probe(rms: [0.003, 0.006, 0.01][min(weak, 2)], seconds: locked ? 4 : 2) { v in
             guard self.duo.generation == self.gen, self.duo.running else { return }
             guard let v, v > -400, v < 650 else { self.weak += 1; self.nextProbe = Date().addingTimeInterval(self.weak < 4 ? 4 : 300); return }
@@ -196,7 +205,8 @@ final class Controller: ObservableObject {
         guard !probing, let e = duo.engine, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               let mic = devices().first(where: { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasStreams($0, inScope) }), let rec = Recorder(mic, seconds: seconds + 2) else { done(nil); return }
         probing = true; let g = duo.generation, fs = duo.fs, n = Int(seconds * fs), expect = lagNow, was = locked
-        let a = Measure.noise(n, fs, rms: rms * 0.35, seed: 0x9E37_79B9_7F4A_7C15), b = Measure.noise(n, fs, rms: rms * 1.5, seed: 0xD1B5_4A32_D192_ED03)
+        let quiet: Double = max(1, min(6, pow(10, (-20 - VolumeMap.level(s.extLevels, s.lastExternal)) / 20))) // the speaker's volume is low, so its test signal can be higher without being louder
+        let a = Measure.noise(n, fs, rms: rms * 0.35, seed: 0x9E37_79B9_7F4A_7C15), b = Measure.noise(n, fs, rms: rms * 1.5 * quiet, seed: 0xD1B5_4A32_D192_ED03)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             guard self.duo.generation == g, self.duo.running else { _ = rec.stop(); self.probing = false; done(nil); return }
             let p0 = rec.position; hj_probe(e, a, b, Int32(n), aligned ? 1 : 0, 0)
@@ -239,11 +249,13 @@ final class Controller: ObservableObject {
         } else {
             n.roomA = Measure.correction(a.dB, from: 90, to: 9000); n.roomB = Measure.correction(b.dB, from: 50, to: 9000)
             let la = mid.map { a.dB[$0] }.reduce(0, +) / Double(mid.count), lb = mid.map { b.dB[$0] }.reduce(0, +) / Double(mid.count)
-            n.balanceDB = max(-15, min(15, s.balanceDB + (lb + 3 - la))); let off = (b.ms - a.ms) - micOffset; if abs(off) < 8 { n.seatOffsetMs = off }
+            n.extTrimDB = max(-15, min(15, s.extTrimDB + la - (lb + trimDB))); let off = (b.ms - a.ms) - micOffset; if abs(off) < 8 { n.seatOffsetMs = off }
             note = L("내 자리에 맞췄어요: 시간, 음량 균형, 울림", "Tuned to your seat: timing, balance and room") }
         s = n
     }
-    func clearSeat() { var n = s; n.roomA = []; n.roomB = []; n.seatOffsetMs = nil; n.balanceDB = 0; n.roomMic = ""; s = n; note = "" }
+    /// the external speaker carries the bass, the MacBook the voices
+    func woofer() { var n = s; n.extBands = Sound.woofer; n.extDB = 4; if n.roomA.isEmpty { n.roomOn = false }; s = n } // a correction made with the built-in microphone would cut this bass again
+    func clearSeat() { var n = s; n.roomA = []; n.roomB = []; n.seatOffsetMs = nil;  n.roomMic = ""; s = n; note = "" }
 }
 
 /// a short blind comparison that ends in a personal tone curve

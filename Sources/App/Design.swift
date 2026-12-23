@@ -56,10 +56,20 @@ enum Design {
         return { f in bands.reduce(0) { $0 + gain($1, f) } + taste.reduce(0) { $0 + gain($1, f) } + (loud.map { interp(isoF, $0, f) } ?? 0) }
     }
     static func share(_ s: Settings, external: Bool) -> (Double) -> Double {
+        let own = own(s, external: external), r = role(s, external: external); return { r($0) + own($0) }
+    }
+    static func own(_ s: Settings, external: Bool) -> (Double) -> Double {
+        let b = (external ? s.extBands : s.macBands).filter { $0.g != 0 }; return { f in b.reduce(0) { $0 + gain($1, f) } }
+    }
+    /// digital room the speaker's own EQ needs; the same amount is given back by the speaker's volume, so boosts do not hit the limiter
+    static func boost(_ s: Settings, external: Bool) -> Double {
+        let g = own(s, external: external); var top = 0.0; for i in 0..<60 { let hz: Double = 40 * pow(400.0, Double(i) / 59); top = max(top, g(hz)) }; return min(12, top * 0.85)
+    }
+    private static func role(_ s: Settings, external: Bool) -> (Double) -> Double {
         let lr = s.sound.crossover
         func lr4(_ type: String, _ f: Double) -> Double { 2 * gain(Band(type: type, f: lr, q: 0.7071), f) }
         switch (s.sound.role, external) {
-        case (.blend, true): let boom = s.roomOn && !s.roomB.isEmpty ? 0.0 : -4 // a measured correction already handles the desk boom
+        case (.blend, true): let boom = s.roomOn && !s.roomB.isEmpty || s.extBands.contains { $0.g != 0 } ? 0.0 : -4 // handled by a measured correction, or by the listener
             return { gain(Band(type: "ls", f: 160, q: 0.7, g: boom), $0) + gain(Band(type: "hs", f: 1500, q: 0.6, g: -4), $0) }
         case (.blend, false): return { gain(Band(type: "hp", f: 70, q: 0.7), $0) }
         case (.sub, true): return { lr4("lp", $0) }

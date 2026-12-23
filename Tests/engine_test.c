@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 static int fails; static void check(const char *n, int ok, double v) { printf("%s  %-44s %.6g\n", ok ? "ok  " : "FAIL", n, v); fails += !ok; }
-static HJParams flat(void) { return (HJParams){.width = 1, .hall = 1.4f, .gainA = 1, .gainB = 1, .ceiling = 0.98f, .targetLUFS = -18}; }
+static HJParams flat(void) { return (HJParams){.width = 1, .hall = 1.4f, .gainA = 1, .gainB = 1, .trimB = 1, .ceiling = 0.98f, .targetLUFS = -18}; }
 enum { N = 48000 * 4, B = 480 };
 static float in[N * 2], A[N * 2], O[N * 2];
 static double go(HJEngine *e, int n) { clock_t t = clock(); for (int i = 0; i + B <= n; i += B) hj_process(e, in + i * 2, in + i * 2 + 1, 2, A + i * 2, 2, O + i * 2, 2, B); return (double)(clock() - t) / CLOCKS_PER_SEC / (n / 48000.0); }

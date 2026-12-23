@@ -8,7 +8,7 @@
 
 ![Hapju window: equaliser, scenes, and a map of the desk](docs/window.png)
 
-macOS can already send sound to two outputs at once, but a Bluetooth speaker plays about a tenth of a second late, the volume keys stop working, and the gap changes over time. On the speaker Hapju was built with, the delay was anywhere from 95 to 135 ms, different almost every time playback restarted, and it kept slipping by about 0.7 ms per minute. No fixed setting can stay in sync with that, so Hapju keeps measuring.
+macOS can already send sound to two outputs at once, but a Bluetooth speaker plays about a tenth of a second late, the volume keys stop working, and the gap changes over time. On the speaker Hapju was built with, the delay was anywhere from 95 to 165 ms, different almost every time playback restarted, and it kept slipping by about 0.7 ms per minute. No fixed setting can stay in sync with that, so Hapju keeps measuring.
 
 ## What it does
 
@@ -16,6 +16,8 @@ macOS can already send sound to two outputs at once, but a Bluetooth speaker pla
 - **Adds one entry to the Sound menu**, such as "MacBook + Speaker", with working volume keys. It appears when the speaker connects and disappears when it leaves.
 - **Runs only when needed.** A small event-driven helper opens the app when your speaker connects. The app quits when the speaker disconnects.
 - **Shapes the sound** in a native Mac window: draggable equaliser over a live spectrum of each speaker, nine scenes, and a map of your desk where moving a speaker changes the actual delay.
+- **Matches volume at every step.** Bluetooth speakers do not follow the Mac's volume scale: ours moved 6 dB per step at the bottom and 2 dB at the top. *Match volume* measures every step once, in about 30 seconds, and the volume keys then move both speakers equally.
+- **Treats each speaker on its own.** Separate level and equaliser for the Mac and the external speaker, and a one-click *As a woofer* setting that hands the external one the bass.
 - **Finds your taste.** Six quick A/B choices at matched loudness produce a personal tone curve.
 
 ## Under the hood
@@ -26,6 +28,7 @@ macOS can already send sound to two outputs at once, but a Bluetooth speaker pla
 | Clocks | Private aggregate device; the external speaker is the master, the built-in one is resampled to follow |
 | Tone | One 8192-tap minimum-phase FIR per speaker (EQ, seat correction, loudness and role in a single filter), partitioned convolution |
 | Low volume | ISO 226:2003 equal-loudness compensation that follows the volume |
+| Volume | Per-step loudness table for each speaker; the external one uses its nearest louder step plus a digital trim |
 | Seat correction | Log-sweep impulse responses, 1/3-octave smoothing, cuts up to 9 dB, boosts up to 4 dB |
 | Two-way mode | 4th-order Linkwitz–Riley crossover: the external speaker becomes the subwoofer |
 | Stage | Recursive crosstalk cancellation for the built-in pair, mid/side width |

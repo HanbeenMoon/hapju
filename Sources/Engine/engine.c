@@ -52,7 +52,7 @@ struct HJEngine {
     uint32_t rnd; float pink[3], rainLP[2], rainMod, rainT; struct { float a, d, ph, w, pan; } drop[24]; BQ popBP; BZ zpop[2]; float sVinyl, sRain;
     // loudness
     BQ k1, k2; BZ zk[6][2]; double eIn, eOut; float autoDB; double kFast;
-    float sWidth, sDia, sBy, sMatch, gA, gB;
+    float sWidth, sDia, sBy, sMatch, gA, gB, tB;
     Limiter lim[2];
     float *ring[2]; unsigned w; int dly[2], old[2], fade;
     // probe
@@ -84,7 +84,7 @@ HJEngine *hj_new(double fs) {
       f0 = 38.13547087602444; Q = 0.5003270373238773; K = tan(M_PI * f0 / fs); a0 = 1 + K / Q + K * K; e->k2 = (BQ){1, -2, 1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0}; }
     e->kFast = 1 - exp(-1 / (3.0 * fs)); e->sWidth = 1;
     for (int i = 0; i < 2; i++) { e->ring[i] = calloc(RING * 2, 4); Limiter *l = &e->lim[i]; l->env = 1; for (int k = 0; k < LA; k++) l->box[k] = 1; l->boxSum = LA; }
-    HJParams d = {.width = 1, .hall = 1, .gainA = 1, .gainB = 1, .ceiling = 0.89f, .targetLUFS = -18}; hj_set(e, &d);
+    HJParams d = {.width = 1, .hall = 1, .gainA = 1, .gainB = 1, .trimB = 1, .ceiling = 0.89f, .targetLUFS = -18}; hj_set(e, &d);
     return e;
 }
 void hj_free(HJEngine *e) {
@@ -229,10 +229,10 @@ void hj_process(HJEngine *e, const float *inL, const float *inR, int st, float *
         if (++e->fill == HJ_PART) { e->fill = 0; Filter *nx = NULL; if (!atomic_load(&e->retired)) nx = atomic_exchange(&e->pending, NULL); convBlock(e, nx); if (nx) { atomic_store(&e->retired, e->fir); e->fir = nx; } }
         // loudness after processing → level-matched A/B
         ks = 0; for (int c = 0; c < 4; c++) { double y = run(&e->k2, &e->zk[2 + c][1], run(&e->k1, &e->zk[2 + c][0], o[c])); ks += 0.5 * y * y; } e->eOut += (ks - e->eOut) * e->kFast;
-        smooth(&e->sBy, p->bypass ? 1 : 0, k); smooth(&e->gA, p->gainA, k); smooth(&e->gB, p->gainB, k);
+        smooth(&e->sBy, p->bypass ? 1 : 0, k); smooth(&e->gA, p->gainA, k); smooth(&e->gB, p->gainB, k); smooth(&e->tB, p->trimB, k);
         if (e->sBy > 1e-4f) for (int c = 0; c < 2; c++) { float d = dl[c] * e->sMatch; o[c] += (d - o[c]) * e->sBy; o[2 + c] += (d - o[2 + c]) * e->sBy; }
         float a[2] = {o[0] * e->gA, o[1] * e->gA}, b[2] = {o[2] * e->gB, o[3] * e->gB};
-        float g1 = limit(&e->lim[0], a, p->ceiling, rel), g2 = limit(&e->lim[1], b, p->ceiling, rel); if (g1 < gr) gr = g1; if (g2 < gr) gr = g2;
+        float g1 = limit(&e->lim[0], a, p->ceiling, rel), g2 = limit(&e->lim[1], b, p->ceiling, rel); if (g1 < gr) gr = g1; if (g2 < gr) gr = g2; b[0] *= e->tB; b[1] *= e->tB;
         // probe + alignment
         float qa = 0, qb = 0; if (prb) { if (e->pp_ < e->pn_) { qa = e->pa[e->pp_]; qb = e->pb[e->pp_]; e->pp_++; } else { prb = 0; atomic_store(&e->prb, 0); } if (e->prMute) a[0] = a[1] = b[0] = b[1] = 0; }
         for (int c = 0; c < 2; c++) { unsigned w = e->w & (RING - 1); e->ring[0][w * 2 + c] = a[c] + (prb == 2 ? qa : 0); e->ring[1][w * 2 + c] = b[c] + (prb == 2 ? qb : 0);

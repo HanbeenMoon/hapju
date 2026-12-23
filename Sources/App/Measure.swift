@@ -46,8 +46,8 @@ enum Measure {
             let phase: Double = rate * (exp(t / T * L) - 1); return Float(amp * min(1, min(rise, fall)) * sin(phase))
         }
     }
-    /// impulse response → arrival (ms), 1/3-octave response (dB) on Design.roomF, signal-to-noise (dB)
-    static func response(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> (ms: Double, dB: [Double], snr: Double) {
+    /// deconvolved recording: the impulse response, starting at the first recorded sample
+    static func impulse(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> [Double] {
         let f = FFT(18), n = f.n; var xr = [Double](repeating: 0, count: n), xi = xr, sr = xr, si = xr
         for (i, v) in rec.prefix(n).enumerated() { xr[i] = Double(v) }; for (i, v) in sig.enumerated() { sr[i] = Double(v) }
         f.run(&xr, &xi); f.run(&sr, &si); var pw = [Double](repeating: 0, count: n); for i in 0..<n { let r: Double = sr[i], m: Double = si[i]; pw[i] = r * r + m * m }
@@ -58,6 +58,11 @@ enum Measure {
             xr[i] = (ar * br + ai * bi) * w; xi[i] = (ai * br - ar * bi) * w
         }
         f.run(&xr, &xi, inverse: true)
+        return xr
+    }
+    /// impulse response → arrival (ms), 1/3-octave response (dB) on Design.roomF, signal-to-noise (dB)
+    static func response(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> (ms: Double, dB: [Double], snr: Double) {
+        let xr = impulse(rec, sig, fs), n = xr.count
         let m = min(rec.count, n / 2), p = (0..<m).max { abs(xr[$0]) < abs(xr[$1]) } ?? 0; let sorted = (0..<m).map { abs(xr[$0]) }.sorted()
         let g = FFT(16); var hr = [Double](repeating: 0, count: g.n), hi = hr; let pre = Int(0.03 * fs), len = Int(0.3 * fs)
         for i in 0..<len where p - pre + i >= 0 && p - pre + i < n { let g: Double = i < len / 2 ? 1 : Design.fade(i - len / 2, len / 2); hr[i] = xr[p - pre + i] * g }
