@@ -29,6 +29,7 @@ final class Controller: ObservableObject {
     private var anchor = Date(), appliedA: Int32 = -1, appliedB: Int32 = -1, savedVolume: Double?, savedMute = false, lastVirtual = -1.0, settingExternal = Date.distantPast
     private var lastSound = Date(), frames: Int64 = 0, stuck = 0, loud = 0, headroom = 0.0, firWork: DispatchWorkItem?, saveWork: DispatchWorkItem?
     var trimDB = 0.0
+    private var band = 0
     private(set) var probing = false, sure = false, nextProbe = Date.distantPast, step = 0, weak = 0, pending: Double?, points: [(Double, Double)] = [], gen = 0
     private let firQueue = DispatchQueue(label: "hapju.fir", qos: .userInitiated)
 
@@ -74,7 +75,7 @@ final class Controller: ObservableObject {
     private func quitIfIdle() { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !self.present && !self.windowVisible { trace("no speaker, quitting"); NSApp.terminate(nil) } } }
     func select(_ both: Bool) { if both, let v = virtual { setDefaultOutput(v) } else if !both, let b = builtIn { holdDefaultUntil = .distantPast; setDefaultOutput(b) } }
     func toggle() { if present { select(!active) } else { connect() } }
-    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.tuneB = []; s.tuneMidA = 0; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
+    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.tuneB = []; s.tuneMidA = 0; s.probeBand = 0; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
 
     // MARK: Bluetooth
     private var bt: IOBluetoothDevice? { s.speakerUID.contains(":output") ? IOBluetoothDevice(addressString: String(s.speakerUID.prefix(17))) : nil }
@@ -98,7 +99,7 @@ final class Controller: ObservableObject {
         let r = rate(e); if [44100, 48000].contains(r), rate(v) != r { put(v, adr(kAudioDevicePropertyNominalSampleRate), r) }
         guard duo.start(external: s.speakerUID, builtIn: uid(b)) else { note = L("소리 엔진을 켜지 못했어요: ", "Could not start the engine: ") + duo.error; return }
         running = true; locked = false; anchor = Date(); lastSound = Date(); stuck = 0; loud = 0; appliedA = -1
-        gen = duo.generation; nextProbe = Date().addingTimeInterval(0.8); step = 0; weak = 0; pending = nil; points = []
+        gen = duo.generation; nextProbe = Date().addingTimeInterval(0.8); step = 0; weak = 0; pending = nil; points = []; band = max(0, s.probeBand - 1) // always give the quieter band another chance
         // same loudness as before: our own last setting if the speaker still has it, otherwise whatever the speaker is at
         let ve = volume(e); lastVirtual = s.lastVolume >= 0 && abs(ve - s.lastExternal) < 0.012 ? s.lastVolume : VolumeMap.volume(macTable(b), VolumeMap.level(s.extLevels, ve) - s.extTrimDB - extOwn)
         setVolume(v, lastVirtual); followVolume(); redesign(); push()
@@ -186,10 +187,11 @@ final class Controller: ObservableObject {
     private let steps: [Double] = [15, 45, 90, 180, 300]
     private func track() {
         guard !probing, leveling == nil, busy.isEmpty, loud >= 1 || (!locked && weak < 4), Date() > nextProbe else { return }
-        probe(rms: [0.003, 0.006, 0.01][min(weak, 2)], seconds: locked ? 4 : 2) { v in
+        probe(rms: [0.003, 0.006, 0.01][min(weak, 2)], seconds: locked ? 3 : 2) { v in
             guard self.duo.generation == self.gen, self.duo.running else { return }
-            guard let v, v > -400, v < 650 else { self.weak += 1; self.nextProbe = Date().addingTimeInterval(self.weak < 4 ? 4 : 300); return }
-            self.weak = 0; let err = v - self.lagNow
+            guard let v, v > -400, v < 650 else { self.weak += 1; if self.weak >= 2 && self.band < Measure.bands.count - 1 { self.band += 1; self.weak = 0 } // this speaker or codec may not reach that high
+                self.nextProbe = Date().addingTimeInterval(self.weak < 4 ? 4 : 300); return }
+            self.weak = 0; if self.s.probeBand != self.band { self.s.probeBand = self.band }; let err = v - self.lagNow
             if abs(err) > 3, !(!self.locked && self.sure), !(self.pending.map { abs($0 - v) < 1 } ?? false) { self.pending = v; self.nextProbe = Date(); return } // confirm a jump before following it
             if abs(err) > 3 { self.points = []; self.step = 0 }; self.pending = nil
             let t = Date().timeIntervalSinceReferenceDate / 60; self.points.append((t, v)); if self.points.count > 6 { self.points.removeFirst() }
@@ -205,18 +207,17 @@ final class Controller: ObservableObject {
     private func probe(rms: Double, seconds: Double, aligned: Bool = false, done: @escaping (Double?) -> Void) {
         guard !probing, let e = duo.engine, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               let mic = devices().first(where: { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasStreams($0, inScope) }), let rec = Recorder(mic, seconds: seconds + 2) else { done(nil); return }
-        probing = true; let g = duo.generation, fs = duo.fs, n = Int(seconds * fs), expect = lagNow, was = locked
-        let quiet: Double = max(1, min(6, pow(10, (-20 - VolumeMap.level(s.extLevels, s.lastExternal)) / 20))) // the speaker's volume is low, so its test signal can be higher without being louder
-        let a = Measure.noise(n, fs, rms: rms * 0.35, seed: 0x9E37_79B9_7F4A_7C15), b = Measure.noise(n, fs, rms: rms * 1.5 * quiet, seed: 0xD1B5_4A32_D192_ED03)
+        probing = true; let g = duo.generation, fs = duo.fs, n = Int(seconds * fs), expect = lagNow, was = locked, band = self.band
+        let a = Measure.noise(n, fs, rms: rms * 0.35, seed: 0x9E37_79B9_7F4A_7C15, band: band), b = Measure.noise(n, fs, rms: rms * 1.5, seed: 0xD1B5_4A32_D192_ED03, band: band)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             guard self.duo.generation == g, self.duo.running else { _ = rec.stop(); self.probing = false; done(nil); return }
             let p0 = rec.position; hj_probe(e, a, b, Int32(n), aligned ? 1 : 0, 0)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.8) { let r = rec.stop()
                 DispatchQueue.global(qos: .utility).async {
-                    let x = Measure.resample(Array(r[min(p0, r.count)...]), rec.fs, fs), m = Measure.arrival(x, a, fs)
-                    var j = aligned || was ? Measure.arrival(x, b, fs, around: m.ms + (aligned ? 0 : expect)) : (ms: 0, z: 0); if j.z < 6 { j = Measure.arrival(x, b, fs) }
+                    let x = Measure.resample(Array(r[min(p0, r.count)...]), rec.fs, fs), m = Measure.arrival(x, a, fs, band: band)
+                    var j = aligned || was ? Measure.arrival(x, b, fs, around: m.ms + (aligned ? 0 : expect), band: band) : (ms: 0, z: 0); if j.z < 6 { j = Measure.arrival(x, b, fs, band: band) }
                     let lag = j.ms - m.ms, near = aligned || (was && abs(lag - expect) < 3), ok = m.z > 12 && j.z > (near ? 6 : 12)
-                    trace(String(format: "%@ %@ %.2f ms (z %.0f/%.0f)", aligned ? "verify" : "probe", ok ? "ok" : "weak", lag, m.z, j.z))
+                    trace(String(format: "%@ %@ %.0f kHz %.2f ms (z %.0f/%.0f)", aligned ? "verify" : "probe", ok ? "ok" : "weak", Measure.bands[band].lo / 1000, lag, m.z, j.z))
                     DispatchQueue.main.async { self.probing = false; self.sure = m.z > 20 && j.z > 20; done(ok ? lag : nil) } } } }
     }
     /// end-to-end: sends the test signal through the real delay line and listens for what is left

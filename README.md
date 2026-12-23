@@ -12,7 +12,7 @@ macOS can already send sound to two outputs at once, but a Bluetooth speaker pla
 
 ## What it does
 
-- **Stays in sync.** A few seconds after playback starts, and then every 15 seconds to 5 minutes, a very quiet 10.5–15.5 kHz signal goes to both speakers. The Mac's microphone hears when each one arrives, and the faster speaker waits. In our tests the two arrivals at the microphone were within 0.2 ms.
+- **Stays in sync.** A few seconds after playback starts, and then every 15 seconds to 5 minutes, a very quiet 17–19 kHz signal, above what most adults hear, goes to both speakers. If a speaker cannot play that high, Hapju falls back to a lower, faintly audible band. The Mac's microphone hears when each one arrives, and the faster speaker waits. In our tests the two arrivals at the microphone were within 0.2 ms.
 - **Adds one entry to the Sound menu**, such as "MacBook + Speaker", with working volume keys. It appears when the speaker connects and disappears when it leaves.
 - **Runs only when needed.** A small event-driven helper opens the app when your speaker connects. The app quits when the speaker disconnects.
 - **Shapes the sound** in a native Mac window: draggable equaliser over a live spectrum of each speaker, nine scenes, and a map of your desk where moving a speaker changes the actual delay.

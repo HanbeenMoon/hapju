@@ -51,6 +51,7 @@ struct Settings: Codable {
     var macDB = 0.0, extDB = 0.0, macBands = Sound.flat, extBands = Sound.flat // the listener's own level and EQ for each speaker, kept across scenes
     var extTrimDB = 0.0, levelsMeasured = false, extLevels = VolumeMap.typical, macLevels: [[Double]] = [] // see VolumeMap
     var woofer = false, tuneMidA = 0.0, tuneB: [Double] = [] // see Tuning
+    var probeBand = 0 // see Measure.bands
     var lastVolume = -1.0, lastExternal = -1.0
     var listener = Place(x: 0, y: -0.55), speaker = Place(x: 0, y: 0.5)
     var roomOn = true, roomA: [Double] = [], roomB: [Double] = [], roomMic = ""
