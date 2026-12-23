@@ -45,7 +45,7 @@ enum Driver {
     static let uid = "Hapju_Output_UID", bundle = "io.github.hanbeenmoon.hapju.driver"
     static var plugIn: Dev? {
         var a = adr(kAudioHardwarePropertyTranslateBundleIDToPlugIn), b = bundle as CFString, p = Dev(0), n: UInt32 = 4
-        return AudioObjectGetPropertyData(sysObj, &a, 8, &b, &n, &p) == 0 && p != 0 ? p : nil
+        return withUnsafeMutablePointer(to: &b) { AudioObjectGetPropertyData(sysObj, &a, UInt32(MemoryLayout<CFString>.size), $0, &n, &p) } == 0 && p != 0 ? p : nil
     }
     @discardableResult static func configure(visible: Bool, name: String? = nil, latencyMs: Double? = nil) -> Bool {
         guard let p = plugIn else { return false }

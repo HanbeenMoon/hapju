@@ -32,7 +32,10 @@ struct Dial: View {
             Text(title).font(.system(size: 11.5)).foregroundStyle(hover ? T.ink : T.dim).lineLimit(1).fixedSize()
         }
         .frame(maxWidth: .infinity).contentShape(Rectangle()).onHover { hover = $0 }.help(help)
-        .gesture(DragGesture(minimumDistance: 1).onChanged { g in let s = start ?? value; start = s; value = min(range.upperBound, max(range.lowerBound, s + (g.translation.width - g.translation.height) / 150 * (range.upperBound - range.lowerBound))) }.onEnded { _ in start = nil })
+        .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+            let s: Double = start ?? value, travel = Double(g.translation.width - g.translation.height), span: Double = range.upperBound - range.lowerBound; start = s
+            value = min(range.upperBound, max(range.lowerBound, s + travel / 150 * span))
+        }.onEnded { _ in start = nil })
         .simultaneousGesture(TapGesture(count: 2).onEnded { withAnimation(.snappy) { value = home } })
         .accessibilityElement().accessibilityLabel(title).accessibilityHint(help).accessibilityValue(format(value))
         .accessibilityAdjustableAction { d in let s = (range.upperBound - range.lowerBound) / 20; value = min(range.upperBound, max(range.lowerBound, value + (d == .increment ? s : -s))) }

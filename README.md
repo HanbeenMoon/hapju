@@ -8,7 +8,7 @@
 
 ![Hapju window: equaliser, scenes, and a map of the desk](docs/window.png)
 
-macOS can already send sound to two outputs at once, but a Bluetooth speaker plays about a tenth of a second late, the volume keys stop working, and the gap changes over time. On the speaker Hapju was built with, the delay was anywhere from 95 to 133 ms, different almost every time playback restarted, and it kept slipping by about 0.7 ms per minute. No fixed setting can stay in sync with that, so Hapju keeps measuring.
+macOS can already send sound to two outputs at once, but a Bluetooth speaker plays about a tenth of a second late, the volume keys stop working, and the gap changes over time. On the speaker Hapju was built with, the delay was anywhere from 95 to 135 ms, different almost every time playback restarted, and it kept slipping by about 0.7 ms per minute. No fixed setting can stay in sync with that, so Hapju keeps measuring.
 
 ## What it does
 

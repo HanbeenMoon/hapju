@@ -167,7 +167,8 @@ final class Controller: ObservableObject {
         p.autoLevel = x.autoLevel ? 1 : 0; p.targetLUFS = -16; p.bypass = bypass ? 1 : 0; p.ceiling = 0.89
         let g = Float(pow(10, -headroom / 20)); p.gainA = g; p.gainB = g
         let d = lagNow + seatOffset - (x.role == .ambience ? 12 : 0)
-        p.delayA = Int32(min(100_000, max(0, d) * duo.fs / 1000).rounded()); p.delayB = Int32(min(100_000, max(0, -d) * duo.fs / 1000).rounded())
+        func samples(_ ms: Double) -> Int32 { let n: Double = max(0, ms) * duo.fs / 1000; return Int32(min(100_000, n).rounded()) }
+        p.delayA = samples(d); p.delayB = samples(-d)
         appliedA = p.delayA; appliedB = p.delayB; hj_set(e, &p)
     }
 

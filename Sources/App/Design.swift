@@ -68,6 +68,8 @@ enum Design {
         case (.ambience, false): return { _ in 0 } }
     }
     static let fft = FFT(15)
+    /// raised-cosine fade from 1 to 0 over n samples
+    static func fade(_ i: Int, _ n: Int) -> Double { let x: Double = Double(i) / Double(n); return 0.5 + 0.5 * cos(Double.pi * x) }
     static let lock = NSLock()
     /// minimum-phase FIR from a magnitude curve (dB), through the real cepstrum. No pre-ringing, no added delay.
     static func minimumPhase(_ fs: Double, _ dB: (Double) -> Double) -> [Float] {
@@ -80,15 +82,15 @@ enum Design {
         for i in 0..<n { let m = exp(re[i]), p = im[i]; re[i] = m * cos(p); im[i] = m * sin(p) }
         fft.run(&re, &im, inverse: true)
         let L = Int(HJ_FIR), T = L / 4
-        return (0..<L).map { i in Float(re[i] * (i < L - T ? 1 : 0.5 + 0.5 * cos(.pi * Double(i - (L - T)) / Double(T)))) }
+        return (0..<L).map { i -> Float in let g: Double = i < L - T ? 1 : fade(i - (L - T), T); return Float(re[i] * g) }
     }
     /// FIRs for both speakers and the headroom they need
     static func filters(_ s: Settings, fs: Double, phon: Double) -> (a: [Float], b: [Float], headroomDB: Double) {
         let c = common(s, phon: phon), sa = share(s, external: false), sb = share(s, external: true)
         // keep average level constant while editing, so louder never passes for better
-        let probe = (0..<40).map { 100 * pow(80, Double($0) / 39) }
-        let mean = 10 * log10(probe.reduce(0) { $0 + pow(10, c($1) / 10) } / Double(probe.count))
-        let peak = (0..<60).map { c(35 * pow(450, Double($0) / 59)) - mean }.max() ?? 0
+        var power: Double = 0; for i in 0..<40 { let hz: Double = 100 * pow(80.0, Double(i) / 39); power += pow(10.0, c(hz) / 10) }
+        let mean: Double = 10 * log10(power / 40)
+        var peak: Double = -200; for i in 0..<60 { let hz: Double = 35 * pow(450.0, Double(i) / 59); peak = max(peak, c(hz) - mean) }
         let ra = s.roomOn && s.roomA.count == roomF.count ? s.roomA : nil, rb = s.roomOn && s.roomB.count == roomF.count ? s.roomB : nil
         let a = minimumPhase(fs) { f in c(f) - mean + sa(f) + (ra.map { interp(roomF, $0, f) } ?? 0) }
         let b = minimumPhase(fs) { f in c(f) - mean + sb(f) + (rb.map { interp(roomF, $0, f) } ?? 0) }

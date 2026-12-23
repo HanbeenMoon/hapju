@@ -29,29 +29,38 @@ enum Measure {
             var ar = [Double](repeating: 0, count: n), ai = ar, br = ar, bi = ar
             for i in 0..<L { ar[i] = Double(ref[c * L + i]) }; for i in 0..<min(n, L + maxLag) where c * L + i < r.count { br[i] = Double(r[c * L + i]) }
             fft.run(&ar, &ai); fft.run(&br, &bi)
-            for i in 0..<n { let f = Double(i) * fs / Double(n); guard i <= n / 2, f > 10000, f < 16000 else { br[i] = 0; bi[i] = 0; continue }
-                let w = 1 / (hypot(br[i], bi[i]) * hypot(ar[i], ai[i]) + 1e-12), x = br[i] * ar[i] + bi[i] * ai[i], y = bi[i] * ar[i] - br[i] * ai[i]; br[i] = x * w; bi[i] = y * w }
+            for i in 0..<n { let f: Double = Double(i) * fs / Double(n); guard i <= n / 2, f > 10000, f < 16000 else { br[i] = 0; bi[i] = 0; continue }
+                let a: Double = ar[i], b: Double = ai[i], c: Double = br[i], d: Double = bi[i], w: Double = 1 / (hypot(c, d) * hypot(a, b) + 1e-12)
+                br[i] = (c * a + d * b) * w; bi[i] = (d * a - c * b) * w }
             fft.run(&br, &bi, inverse: true); for i in 0..<maxLag { acc[i] += br[i] * br[i] + bi[i] * bi[i] }; c += 1 }
         let win = around.map { max(0, Int(($0 - 4) / 1000 * fs))..<max(0, min(maxLag, Int(($0 + 4) / 1000 * fs))) } ?? 0..<maxLag
         guard c > 0, !win.isEmpty else { return (0, 0) }
-        let p = win.max { acc[$0] < acc[$1] }!, mean = acc.reduce(0, +) / Double(maxLag), sd = sqrt(acc.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(maxLag))
+        let p = win.max { acc[$0] < acc[$1] }!, mean = acc.reduce(0, +) / Double(maxLag), sd = sqrt(acc.reduce(0.0) { (s: Double, v: Double) -> Double in s + (v - mean) * (v - mean) } / Double(maxLag))
         return (Double(p) / fs * 1000, (acc[p] - mean) / (sd + 1e-30))
     }
     static func sweep(_ fs: Double, seconds T: Double, amp: Double) -> [Float] {
         let N = Int(T * fs), f0 = 40.0, L = log(18000 / f0)
-        return (0..<N).map { i in let t = Double(i) / fs, w = min(1, min(Double(i) / (0.05 * fs), Double(N - i) / (0.01 * fs))); return Float(amp * w * sin(2 * .pi * f0 * T / L * (exp(t / T * L) - 1))) }
+        let rate: Double = 2 * Double.pi * f0 * T / L
+        return (0..<N).map { i -> Float in
+            let t: Double = Double(i) / fs, rise: Double = Double(i) / (0.05 * fs), fall: Double = Double(N - i) / (0.01 * fs)
+            let phase: Double = rate * (exp(t / T * L) - 1); return Float(amp * min(1, min(rise, fall)) * sin(phase))
+        }
     }
     /// impulse response → arrival (ms), 1/3-octave response (dB) on Design.roomF, signal-to-noise (dB)
     static func response(_ rec: ArraySlice<Float>, _ sig: [Float], _ fs: Double) -> (ms: Double, dB: [Double], snr: Double) {
         let f = FFT(18), n = f.n; var xr = [Double](repeating: 0, count: n), xi = xr, sr = xr, si = xr
         for (i, v) in rec.prefix(n).enumerated() { xr[i] = Double(v) }; for (i, v) in sig.enumerated() { sr[i] = Double(v) }
-        f.run(&xr, &xi); f.run(&sr, &si); let top = (0..<n / 2).reduce(0.0) { max($0, sr[$1] * sr[$1] + si[$1] * si[$1]) }
-        for i in 0..<n { let hz = Double(min(i, n - i)) * fs / Double(n), d = sr[i] * sr[i] + si[i] * si[i] + 1e-6 * top, w = hz > 35 && hz < 18500 ? 1 / d : 0
-            let a = (xr[i] * sr[i] + xi[i] * si[i]) * w, b = (xi[i] * sr[i] - xr[i] * si[i]) * w; xr[i] = a; xi[i] = b }
+        f.run(&xr, &xi); f.run(&sr, &si); var pw = [Double](repeating: 0, count: n); for i in 0..<n { let r: Double = sr[i], m: Double = si[i]; pw[i] = r * r + m * m }
+        let floor: Double = 1e-6 * (pw[0..<n / 2].max() ?? 0)
+        for i in 0..<n {
+            let hz: Double = Double(min(i, n - i)) * fs / Double(n), w: Double = hz > 35 && hz < 18500 ? 1 / (pw[i] + floor) : 0
+            let ar: Double = xr[i], ai: Double = xi[i], br: Double = sr[i], bi: Double = si[i]
+            xr[i] = (ar * br + ai * bi) * w; xi[i] = (ai * br - ar * bi) * w
+        }
         f.run(&xr, &xi, inverse: true)
         let m = min(rec.count, n / 2), p = (0..<m).max { abs(xr[$0]) < abs(xr[$1]) } ?? 0; let sorted = (0..<m).map { abs(xr[$0]) }.sorted()
         let g = FFT(16); var hr = [Double](repeating: 0, count: g.n), hi = hr; let pre = Int(0.03 * fs), len = Int(0.3 * fs)
-        for i in 0..<len where p - pre + i >= 0 && p - pre + i < n { hr[i] = xr[p - pre + i] * (i < len / 2 ? 1 : 0.5 + 0.5 * cos(.pi * Double(i - len / 2) / Double(len / 2))) }
+        for i in 0..<len where p - pre + i >= 0 && p - pre + i < n { let g: Double = i < len / 2 ? 1 : Design.fade(i - len / 2, len / 2); hr[i] = xr[p - pre + i] * g }
         g.run(&hr, &hi)
         let dB = Design.roomF.map { c -> Double in let a = Int(c * pow(2, -1 / 6.0) * Double(g.n) / fs), b = max(a + 1, Int(c * pow(2, 1 / 6.0) * Double(g.n) / fs)); var s = 0.0; for i in a...min(b, g.n / 2) { s += hr[i] * hr[i] + hi[i] * hi[i] }; return 10 * log10(s / Double(b - a + 1) + 1e-20) }
         return (Double(p) / fs * 1000, dB, 20 * log10(abs(xr[p]) / (sorted[m / 2] + 1e-20)))
