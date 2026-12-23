@@ -43,7 +43,8 @@ struct HJEngine {
     // tone blocks
     BZ zDiaPk[1], zDiaLo[1], zSideHP[1]; BQ bDiaPk, bDiaLo, bSideHP;
     BQ xl1, xh1, xl2, xh2; BZ zx[2][12]; float envN[3], mixN;
-    float wPrev[2], mixW; BZ zDC[2]; BQ bDC;
+    float wPrev[2], wIn[2], mixW; BZ zDC[2], zWarm[2]; BQ bDC, bWarm;
+    BQ gLP; BZ zg[2]; double gS[2][2], gA1, gA2, gA3, gM1, gM2, gTan; float gEnv, gDB, bassB; int gHold, gTick; // deep-bass guard
     BQ vLP, vHP, vLP2; BZ zv[4]; float vEnv, mixV;
     BQ rHP, rLP; BZ zr[2][2]; float *rl[2]; int rd, rp; float sStage;
     // hall
@@ -72,7 +73,7 @@ HJEngine *hj_new(double fs) {
     const double B = M_SQRT1_2;
     e->bSideHP = hp(200, B, fs); e->bDiaPk = pk(2600, 0.7, 0, fs); e->bDiaLo = pk(250, 0.7, 0, fs);
     e->xl1 = lp(200, B, fs); e->xh1 = hp(200, B, fs); e->xl2 = lp(2500, B, fs); e->xh2 = hp(2500, B, fs);
-    e->bDC = hp(12, B, fs); e->vLP = lp(110, B, fs); e->vHP = hp(110, B, fs); e->vLP2 = lp(480, B, fs);
+    e->bDC = hp(12, B, fs); e->bWarm = hp(300, B, fs); e->gLP = lp(90, B, fs); e->gTan = tan(M_PI * 125 / fs); e->vLP = lp(110, B, fs); e->vHP = hp(110, B, fs); e->vLP2 = lp(480, B, fs);
     e->rHP = hp(250, 0.5, fs); e->rLP = lp(5500, 0.5, fs); e->rd = (int)lround(fs * 138e-6); if (e->rd < 1) e->rd = 1; for (int c = 0; c < 2; c++) e->rl[c] = calloc(64, 4);
     static const int L[HALL] = {1433, 1601, 1867, 2053, 2251, 2399, 2617, 2797};
     for (int i = 0; i < HALL; i++) { e->hn[i] = (int)(L[i] * fs / 48000 * 1.35); e->hl[i] = calloc(e->hn[i], 4); }
@@ -158,6 +159,15 @@ static inline float limit(Limiter *l, float x[2], float ceiling, float rel) { //
     return g;
 }
 
+// a low shelf that turns down only while deep notes are louder than the speaker can play cleanly; an exact wire otherwise
+static inline void guard(HJEngine *e, float x[2], float limit) {
+    const float fs = (float)e->fs; float a = (float)fmax(fabs(run(&e->gLP, &e->zg[0], x[0])), fabs(run(&e->gLP, &e->zg[1], x[1])));
+    if (a >= e->gEnv) { e->gEnv = a; e->gHold = (int)(0.025f * fs); } else if (e->gHold) e->gHold--; else e->gEnv *= 1 - 1 / (0.25f * fs);
+    float want = limit > 0 && e->gEnv > limit ? fmaxf(-24, 20 * log10f(limit / e->gEnv)) : 0; e->gDB += (want - e->gDB) * (want < e->gDB ? 1 / (0.003f * fs) : 1 / (0.05f * fs)); if (want == 0 && e->gDB > -1e-3f) e->gDB = 0;
+    if (e->gTick++ % 16 == 0) { double A = pow(10, e->gDB / 40), g = e->gTan / sqrt(A), q = M_SQRT2; e->gA1 = 1 / (1 + g * (g + q)); e->gA2 = g * e->gA1; e->gA3 = g * e->gA2; e->gM1 = q * (A - 1); e->gM2 = A * A - 1; }
+    for (int c = 0; c < 2; c++) { double *s = e->gS[c], v3 = x[c] - s[1], v1 = e->gA1 * s[0] + e->gA2 * v3, v2 = s[1] + e->gA2 * s[0] + e->gA3 * v3; s[0] = 2 * v1 - s[0]; s[1] = 2 * v2 - s[1]; x[c] = (float)(x[c] + e->gM1 * v1 + e->gM2 * v2); }
+}
+
 static void params(HJEngine *e) {
     int c = atomic_load(&e->cur); if (c == e->seen) return;
     e->seen = c; e->p = e->slot[c & 1]; HJParams *p = &e->p;
@@ -189,9 +199,10 @@ void hj_process(HJEngine *e, const float *inL, const float *inR, int st, float *
         smooth(&e->mixV, p->bass, k); double lo = run(&e->vLP, &e->zv[1], run(&e->vLP, &e->zv[0], M)); float al = fabsf((float)lo); e->vEnv = al > e->vEnv ? al : e->vEnv * (1 - 12 / fs);
         if (e->mixV > 1e-4f) { double u = lo / (e->vEnv + 1e-5), h = e->vEnv * (0.9 * u * fabs(u) + 0.8 * (2 * u * u - 0.7) + 0.6 * u * u * u); h = run(&e->vLP2, &e->zv[3], run(&e->vHP, &e->zv[2], h)); M += 0.9 * e->mixV * h; }
         x[0] = M + S; x[1] = M - S;
-        // tube warmth, anti-aliased with an antiderivative
+        // tube warmth, anti-aliased with an antiderivative. Only the overtones are added, and only from 300 Hz up: a bass note driven through the curve would make every voice above it rattle
         smooth(&e->mixW, p->warmth, k);
-        if (e->mixW > 1e-4f) for (int c = 0; c < 2; c++) { double d = 1 + 1.6 * e->mixW, b = 0.18 * e->mixW, u = d * x[c] + b, v = e->wPrev[c]; e->wPrev[c] = (float)u; double y = fabs(u - v) > 1e-4 ? (lncosh(u) - lncosh(v)) / (u - v) : tanh(0.5 * (u + v)); y = run(&e->bDC, &e->zDC[c], y / d * (1 + 0.25 * e->mixW)); x[c] += (y - x[c]) * fmin(1, 4 * e->mixW); }
+        if (e->mixW > 1e-4f) for (int c = 0; c < 2; c++) { double h = run(&e->bWarm, &e->zWarm[c], x[c]), d = 1 + 1.6 * e->mixW, b = 0.18 * e->mixW, u = d * h + b, v = e->wPrev[c]; e->wPrev[c] = (float)u;
+            double y = fabs(u - v) > 1e-4 ? (lncosh(u) - lncosh(v)) / (u - v) : tanh(0.5 * (u + v)), clean = 0.5 * (h + e->wIn[c]); e->wIn[c] = (float)h; x[c] += (run(&e->bDC, &e->zDC[c], y / d) - clean) * fmin(1, 4 * e->mixW); }
         // night: three-band compression with phase-compensated crossovers
         smooth(&e->mixN, p->night, k);
         if (e->mixN > 1e-4f) { double b[3][2];
@@ -231,7 +242,7 @@ void hj_process(HJEngine *e, const float *inL, const float *inR, int st, float *
         ks = 0; for (int c = 0; c < 4; c++) { double y = run(&e->k2, &e->zk[2 + c][1], run(&e->k1, &e->zk[2 + c][0], o[c])); ks += 0.5 * y * y; } e->eOut += (ks - e->eOut) * e->kFast;
         smooth(&e->sBy, p->bypass ? 1 : 0, k); smooth(&e->gA, p->gainA, k); smooth(&e->gB, p->gainB, k); smooth(&e->tB, p->trimB, k);
         if (e->sBy > 1e-4f) for (int c = 0; c < 2; c++) { float d = dl[c] * e->sMatch; o[c] += (d - o[c]) * e->sBy; o[2 + c] += (d - o[2 + c]) * e->sBy; }
-        float a[2] = {o[0] * e->gA, o[1] * e->gA}, b[2] = {o[2] * e->gB, o[3] * e->gB};
+        float a[2] = {o[0] * e->gA, o[1] * e->gA}, b[2] = {o[2] * e->gB, o[3] * e->gB}; smooth(&e->bassB, p->bassB, k); guard(e, b, e->bassB);
         float g1 = limit(&e->lim[0], a, p->ceiling, rel), g2 = limit(&e->lim[1], b, p->ceiling, rel); if (g1 < gr) gr = g1; if (g2 < gr) gr = g2; b[0] *= e->tB; b[1] *= e->tB;
         // probe + alignment
         float qa = 0, qb = 0; if (prb) { if (e->pp_ < e->pn_) { qa = e->pa[e->pp_]; qb = e->pb[e->pp_]; e->pp_++; } else { prb = 0; atomic_store(&e->prb, 0); } if (e->prMute) a[0] = a[1] = b[0] = b[1] = 0; }

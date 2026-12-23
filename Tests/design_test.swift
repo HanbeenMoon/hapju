@@ -30,4 +30,8 @@ import Foundation
     let truth = ear(4, 0.5) - ear(1, 1), found = heard.midA - heard.earB[30]; check("balance at the listener from the Mac's microphone (dB)", abs(found - truth) < 1, found - truth)
     let tuned = Tuning.design(midA: 0, earB: Tuning.typical.map { $0 - 9 }, woofer: true), at100 = Design.interp(Design.roomF, tuned.curve, 110) + tuned.trim - 9, at2k = Design.interp(Design.roomF, tuned.curve, 2000) + tuned.trim - 9, at40 = Design.interp(Design.roomF, tuned.curve, 40)
     check("woofer: bass 9 dB over the voices", abs(at100 - 9) < 1.5, at100); check("woofer: voices stay on the MacBook", at2k < -4, at2k); check("woofer: notes it cannot play are not boosted", at40 < -6, at40)
+    let boomy = Tuning.typical.indices.map { i -> Double in Design.roomF[i] > 58 && Design.roomF[i] < 80 ? 2 : Tuning.typical[i] } // a desk that makes 63 Hz look strong
+    let small = Tuning.design(midA: 0, earB: boomy, woofer: true, compact: true), big = Tuning.design(midA: 0, earB: boomy, woofer: true, compact: false), s63 = Design.interp(Design.roomF, small.curve, 63), b63 = Design.interp(Design.roomF, big.curve, 63)
+    check("a small speaker is spared 63 Hz even if the desk booms", s63 < -8, s63); check("a full-size speaker keeps it", b63 > -4, b63)
+    var g1 = Settings(); g1.compact = true; let quietCap = Tuning.bassCeiling(g1, step: 0.125, trim: 0), loudCap = Tuning.bassCeiling(g1, step: 1, trim: 0); check("bass guard: open at low volume, tight at full volume", quietCap == 1 && loudCap < 0.05, loudCap)
     print(bad == 0 ? "all passed" : "\(bad) FAILED"); exit(Int32(bad)) } }

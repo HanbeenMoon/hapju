@@ -35,7 +35,7 @@ macOS can already send sound to two outputs at once, but a Bluetooth speaker pla
 | Two-way mode | 4th-order Linkwitz–Riley crossover: the external speaker becomes the subwoofer |
 | Stage | Recursive crosstalk cancellation for the built-in pair, mid/side width |
 | Space | Eight-line feedback delay network, played mostly by the speaker behind the screen |
-| Small speakers | Psychoacoustic bass (harmonics of the notes the drivers cannot reach) |
+| Small speakers | Psychoacoustic bass (harmonics of the notes the drivers cannot reach); a deep-bass guard that turns down only the notes a portable speaker would break up on |
 | Level | BS.1770 loudness levelling, three-band night compression, look-ahead true-peak limiter |
 | Comparison | "Compare original" switches at matched loudness, so louder never wins by itself |
 

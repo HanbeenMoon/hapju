@@ -27,27 +27,32 @@ enum Tuning {
         let mid = mean(bResponse, 500, 4000); return (mid + drop + 10 * log10(nearA / nearB), bResponse.map { $0 + drop })
     }
     /// the level (dB) and correction curve that put the external speaker where it belongs next to the MacBook
-    static func design(midA: Double, earB: [Double], woofer: Bool) -> (trim: Double, curve: [Double]) {
-        let low = lowest(earB), need = F.indices.map { want(F[$0], woofer: woofer) - (earB[$0] - midA) }, trim = woofer ? mean(need, 90, 220) : mean(need, 400, 3000)
-        return (max(-25, min(20, trim)), F.indices.map { i in let f = F[i], c = max(-14, min(5, need[i] - trim)); return f < low ? min(0, c) - fall(f, low) : c })
+    static func design(midA: Double, earB: [Double], woofer: Bool, compact: Bool = true) -> (trim: Double, curve: [Double]) {
+        let low = lowest(earB, compact), need = F.indices.map { want(F[$0], woofer: woofer) - (earB[$0] - midA) }, trim = woofer ? mean(need, 90, 220) : mean(need, 400, 3000)
+        return (max(-25, min(20, trim)), F.indices.map { i in let f = F[i], c = max(-14, min(5, need[i] - trim)); return f < low ? min(0, c) - fall(f, low, compact) : c })
     }
     /// how loud the external speaker should be at each frequency, relative to the MacBook's voice range
     static func want(_ f: Double, woofer: Bool) -> Double {
         func ramp(_ a: Double, _ b: Double) -> Double { max(0, min(1, log(f / a) / log(b / a))) }
         return woofer ? 9 - 7 * ramp(130, 400) - 7 * ramp(400, 1500) - 3 * ramp(4000, 12000) : 3 - 3 * ramp(120, 350) - 3 * ramp(4000, 12000)
     }
-    /// where this speaker's bass really begins
-    static func lowest(_ earB: [Double]) -> Double { let own = mean(earB, 100, 250); return F.indices.first { F[$0] >= 45 && earB[$0] > own - 8 }.map { F[$0] } ?? 90 }
-    static func fall(_ f: Double, _ low: Double) -> Double { f < low ? min(12, 10 * log2(low / f)) : 0 }
+    /// where this speaker's bass really begins. A desk or a room corner can make the notes below look strong, but a small driver only breaks up on them.
+    static func lowest(_ earB: [Double], _ compact: Bool) -> Double { let own = mean(earB, 100, 250), from: Double = compact ? 80 : 45; return F.indices.first { F[$0] >= from - 0.5 && earB[$0] > own - 8 }.map { F[$0] } ?? 90 }
+    static func fall(_ f: Double, _ low: Double, _ compact: Bool) -> Double { f < low ? min(compact ? 36 : 12, (compact ? 24 : 10) * log2(low / f)) : 0 }
+    /// How loud a deep note may get, on the scale of VolumeMap (0 dB = the MacBook at full volume). Measured on a palm-sized Bluetooth speaker:
+    /// at 80 Hz the overtones pass 6 % from here on and the note itself stops getting louder, so holding it back costs nothing.
+    static let cleanBass = -26.0
+    /// the same limit as a digital level, for the speaker's present volume step and trim
+    static func bassCeiling(_ s: Settings, step: Double, trim: Double) -> Double { s.compact ? pow(10, min(0, cleanBass - VolumeMap.level(s.extLevels, step) - trim) / 20) : 0 }
     /// what "as a woofer" changes, as the listener hears it: the line the equaliser draws under the user's own points
     static func woofer(_ s: Settings) -> (Double) -> Double {
-        guard s.woofer, s.roomOn else { return { _ in 0 } }; let low = lowest(s.tuneB.isEmpty ? typical : s.tuneB)
-        return { f in want(f, woofer: true) - want(f, woofer: false) - fall(f, low) }
+        guard s.woofer, s.roomOn else { return { _ in 0 } }; let low = lowest(s.tuneB.isEmpty ? typical : s.tuneB, s.compact)
+        return { f in want(f, woofer: true) - want(f, woofer: false) - fall(f, low, s.compact) }
     }
     /// from the external speaker's filter output to what reaches the listener, so its spectrum can be compared with the MacBook's
     static func heard(_ s: Settings) -> (Double) -> Double {
-        guard s.roomOn, s.roomB.count == F.count else { return { _ in s.extDB } }; let low = lowest(s.tuneB.isEmpty ? typical : s.tuneB)
-        return { f in want(f, woofer: s.woofer) - fall(f, low) - Design.interp(F, s.roomB, f) + s.extDB }
+        guard s.roomOn, s.roomB.count == F.count else { return { _ in s.extDB } }; let low = lowest(s.tuneB.isEmpty ? typical : s.tuneB, s.compact)
+        return { f in want(f, woofer: s.woofer) - fall(f, low, s.compact) - Design.interp(F, s.roomB, f) + s.extDB }
     }
     /// stands in until the speaker has been measured: flat, with a small speaker's bass limit
     static let typical: [Double] = F.map { $0 < 85 ? -18 * log2(85 / $0) : 0 }
