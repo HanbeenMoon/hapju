@@ -259,7 +259,7 @@ final class Controller: ObservableObject {
         trace(String(format: "tune woofer %d midA %.1f trim %+.1f ", n.woofer ? 1 : 0, n.tuneMidA, d.trim) + [50, 63, 80, 100, 125, 160, 200, 400, 1000, 4000].map { f in String(format: "%.0f:%+.1f", f, Design.interp(Design.roomF, d.curve, f)) }.joined(separator: " "))
     }
     /// woofer: the external speaker carries the bass and the MacBook the voices
-    func setWoofer(_ on: Bool) { var n = s; n.woofer = on; retune(&n); s = n }
+    func setWoofer(_ on: Bool) { var n = s; n.woofer = on; if on { n.extBands = Sound.flat }; retune(&n); s = n }
     func clearSeat() { var n = s; n.roomA = []; n.tuneB = []; n.tuneMidA = 0; n.seatOffsetMs = nil; n.roomMic = ""; retune(&n); s = n; note = "" }
 }
 
