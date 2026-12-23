@@ -76,7 +76,7 @@ final class Controller: ObservableObject {
     private func quitIfIdle() { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !self.present && !self.windowVisible && !self.reviving { trace("no speaker, quitting"); NSApp.terminate(nil) } } }
     func select(_ both: Bool) { if both, let v = virtual { setDefaultOutput(v) } else if !both, let b = builtIn { holdDefaultUntil = .distantPast; setDefaultOutput(b) } }
     func toggle() { if present { select(!active) } else { connect() } }
-    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.compact = [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(sp.transport); s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.tuneB = []; s.tuneMidA = 0; s.probeBand = 0; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
+    func choose(_ sp: Speaker) { halt(); sawSpeaker = false; watched = []; s.speakerUID = sp.id; s.speakerName = sp.name; s.compact = [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(sp.transport); s.alias = ""; s.seatOffsetMs = nil; s.roomA = []; s.roomB = []; s.extLevels = VolumeMap.typical; s.levelsMeasured = false; s.extTrimDB = 0; s.extDB = 0; s.extBands = Sound.flat; s.tuneB = []; s.tuneMidA = 0; s.probeBand = 0; s.mayReconnect = false; s.lastVolume = -1; locked = false; drift = []; Store.save(s); AutoStart.set(s.autoStart); refresh() }
 
     // MARK: Bluetooth
     private var bt: IOBluetoothDevice? { s.speakerUID.contains(":output") ? IOBluetoothDevice(addressString: String(s.speakerUID.prefix(17))) : nil }
@@ -164,6 +164,7 @@ final class Controller: ObservableObject {
         saveWork?.cancel(); let c = s; let w = DispatchWorkItem { Store.save(c) }; saveWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
         if old.alias != s.alias, present { Driver.configure(visible: true, name: title); statusChanged?() }
         guard duo.running else { return }
+        if old.audibleTiming != s.audibleTiming { band = 0; resync() } // takes effect now, not at the next launch
         if old.sound != s.sound || old.tasteBass != s.tasteBass || old.tasteMid != s.tasteMid || old.tasteTreble != s.tasteTreble || old.tasteOn != s.tasteOn || old.roomOn != s.roomOn || old.roomA != s.roomA || old.roomB != s.roomB { redesign() }
         if old.macBands != s.macBands || old.extBands != s.extBands { redesign(); followVolume() }
         if old.macDB != s.macDB || old.extDB != s.extDB || old.extTrimDB != s.extTrimDB || old.extLevels != s.extLevels { followVolume() }
@@ -203,7 +204,7 @@ final class Controller: ObservableObject {
             guard self.duo.generation == self.gen, self.duo.running else { return }
             guard let v, v > -400, v < 650 else { self.weak += 1; let next = Measure.retry(misses: self.weak, band: self.band, audible: self.s.audibleTiming, heard)
                 self.band = next.band; self.nextProbe = Date().addingTimeInterval(next.wait); guard self.weak >= 2 else { return }
-                if heard == .silent, self.s.mayReconnect, self.isBluetooth { self.revive(); return }
+                if heard == .silent, next.wait >= 300, self.s.mayReconnect, self.isBluetooth { self.revive(); return } // every permitted band has gone unanswered
                 self.trouble = heard; return }
             self.weak = 0; self.trouble = nil; if self.s.probeBand != self.band || !self.s.mayReconnect { self.s.probeBand = self.band; self.s.mayReconnect = true }; let err = v - self.lagNow
             if abs(err) > 3, !(!self.locked && self.sure), !(self.pending.map { abs($0 - v) < 1 } ?? false) { self.pending = v; self.nextProbe = Date(); return } // confirm a jump before following it
